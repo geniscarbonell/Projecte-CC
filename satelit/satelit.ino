@@ -58,9 +58,9 @@ bool simularError = false;
 
 // Checksum: suma de tots els bytes del missatge, truncada a 1 byte (mòdul 256)
 byte calcularChecksum(const String &msg) {
-  byte suma = 0;
-  for (unsigned int k = 0; k < msg.length(); k++) {
-    suma += (byte)msg[k];   // el byte desborda i queda truncat automàticament
+  byte suma = 0; //Este es el numero que solo puede ir de 0 a 255
+  for (unsigned int k = 0; k < msg.length(); k++) { //recorre el mensaje
+    suma += (byte)msg[k];   // Coge la letra que vale k en msg, la pasa a byte (el numero hexadecimal que le corresponde) y lo suma a suma
   }
   return suma;
 }
@@ -68,20 +68,20 @@ byte calcularChecksum(const String &msg) {
 // Envia un missatge amb el format  <missatge>*<checksum en hexadecimal>
 void enviarMensaje(String msg) {
   // 1. Es calcula el checksum del missatge ORIGINAL
-  byte cs = calcularChecksum(msg);
+  byte cs = calcularChecksum(msg); //guarda en la variable cs el valor del checksum que hemos conseguido antes
 
   // 2. Si la simulació està activa, s'altera el missatge DESPRÉS de calcular el checksum
   //    (aproximadament 1 de cada 3 missatges: es canvia 1 bit d'un caràcter a l'atzar)
-  if (simularError && msg.length() > 0 && random(3) == 0) {
-    int pos = random(msg.length());
-    msg.setCharAt(pos, msg[pos] ^ 0x01);
+  if (simularError && msg.length() > 0 && random(3) == 0) { //si simularError == true y msg no esta vacio el mensaje coge numero random entre 0,1,2 y si es cero entra al bucle (1/3 probabilidad)
+    int pos = random(msg.length()); //Elige una posición al azar de la palabra
+    msg.setCharAt(pos, msg[pos] ^ 0x01); //Cambia la letra de esa posición al azar por otra rota (diferente) ()
   }
 
   // 3. Es transmet el missatge (potser alterat) amb el checksum original
-  mySerial.print(msg);
+  mySerial.print(msg); //texto que puede llegar a estar saboteado
   mySerial.print('*');
   if (cs < 16) mySerial.print('0');   // sempre 2 dígits hexadecimals
-  mySerial.println(cs, HEX);
+  mySerial.println(cs, HEX); //Convierte cs a hexadecimal
 }
 
 

@@ -15,24 +15,24 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 device = 'COM7'
 ser = serial.Serial(device, baudrate=9600)
 
-datos_grafica = queue.Queue()
+datos_grafica = queue.Queue() #Sirve para que trabaje conjuntamente con la recepción de datos y la actualización de la gráfica
 
 simulando_error = False
-errores_descartados = 0
+errores_descartados = 0 #Los errores del checksum
 
-LOG_FILE = "registro_eventos.txt"
+LOG_FILE = "registro_eventos.txt" #Archivo donde se almacenan los eventos del programa
 
 
 def registrar_evento(tipo, descripcion):
     fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    linea = f"{fecha_hora} | {tipo} | {descripcion}\n"
+    linea = f"{fecha_hora} | {tipo} | {descripcion}\n" #introduce los tres valores separados por barras
     try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(linea)
+        with open(LOG_FILE, "a", encoding="utf-8") as f: # "a" es append, as f es asignando el archivo abierto a la variable f
+            f.write(linea) #Añade el evento a registro_eventos.txt
     except Exception as e:
         print("Error guardando evento:", e)
     try:
-        window.after(0, actualizar_vista_eventos)
+        window.after(0, actualizar_vista_eventos) #Para que los eventos se actualicen automáticamente
     except Exception:
         pass
 
