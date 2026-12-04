@@ -61,24 +61,27 @@ int grausAPuls(int graus) {
 }
 
 byte calcularChecksum(const String &msg) {
-  byte suma = 0;
-  for (unsigned int k = 0; k < msg.length(); k++) {
-    suma += (byte)msg[k];
+  byte suma = 0; // Este es el numero que solo puede ir de 0 a 255
+  for (unsigned int k = 0; k < msg.length(); k++) { // recorre el mensaje
+    suma += (byte)msg[k]; // Coge la letra que vale k en msg, la pasa a byte y lo suma a suma
   }
   return suma;
 }
 
 void enviarMensaje(String msg) {
+  // 1. Es calcula el checksum del missatge ORIGINAL
   byte cs = calcularChecksum(msg);
 
+  // 2. Si la simulació està activa, s'altera el missatge DESPRÉS de calcular el checksum
   if (simularError && msg.length() > 0 && random(3) == 0) {
     int pos = random(msg.length());
     msg.setCharAt(pos, msg[pos] ^ 0x01);
   }
 
+  // 3. Es transmet el missatge (potser alterat) amb el checksum original
   mySerial.print(msg);
   mySerial.print('*');
-  if (cs < 16) mySerial.print('0');
+  if (cs < 16) mySerial.print('0'); // sempre 2 dígits hexadecimals
   mySerial.println(cs, HEX);
 }
 
