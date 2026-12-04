@@ -16,47 +16,24 @@ const long intervalLedComunicacio = 7000;
 const long intervalBuzzer = 500; 
 
 bool ledStatus = false;
+bool buzzerActiu = false;
 bool calcularMitjana = false;
 
-// Checksum: suma de tots els bytes del missatge, truncada a 1 byte (mòdul 256)
-byte calcularChecksum(const String &msg) {
-   byte suma = 0;
-   for (unsigned int k = 0; k < msg.length(); k++) {
-      suma += (byte)msg[k]; // Suma en hexadecimal
-   }
-   return suma;
-}
+// --- VARIABLES I CONSTANTS DEL SIMULADOR ORBITAL ---
+const double G = 6.67430e-11; // Constant gravitacional (m^3 kg^-1 s^-2)
+const double M = 5.97219e24; // Massa de la Terra (kg)
+const double R_EARTH = 6371000; // Radi de la Terra (metres)
+const double ALTITUDE = 400000; // Altitud del satèl·lit sobre la superfície (metres)
+const double EARTH_ROTATION_RATE = 7.2921159e-5; // Velocitat de rotació de la Terra (rad/s)
+const unsigned long MILLIS_BETWEEN_UPDATES = 1000; // Temps entre actualitzacions (ms)
+const double TIME_COMPRESSION = 90.0; // Factor de compressió de temps (90x)
 
-// Comprova un missatge rebut amb format  <missatge>*<checksum hex de 2 dígits>
-// Si és correcte, treu el checksum de 'data' (queda només el missatge) i retorna true.
-// Si no, retorna false (el missatge s'ha de descartar).
-bool verificarChecksum(String &data) {
-   int pos = data.lastIndexOf('*');
+unsigned long nextUpdate; // Temps en ms per a la següent actualització orbital
+double real_orbital_period; // Període orbital real (segons)
+double r; // Distància total des del centre de la Terra al satèl·lit (metres)
+// ----------------------------------------------------
 
-   // Ha de tenir exactament "*" + 2 dígits al final
-   if (pos == -1 || (unsigned int)data.length() != (unsigned int)pos + 3) 
-      return false;
-
-   // Comprova que siguin hexadecimals (numeros del 1 al 9 o lletres de la A a la F)
-   char c1 = data.charAt(pos + 1);
-   char c2 = data.charAt(pos + 2);
-   if (!isxdigit(c1) || !isxdigit(c2)) 
-      return false; // Si no hexadecimal -> false
-
-   // Agafa el checksum hexadecimal i els passa a valor numeric tipus byte (base 16)
-   byte rebut = (byte)strtol(data.substring(pos + 1).c_str(), NULL, 16);
-   // Retalla el missatge original agafant tot el que hi ha abans de l'asterisc (cos) 
-   String cos = data.substring(0, pos);
-
-   // Si el valor calculat no coincideix amb el rebut, el missatge s'ha alterat pel camí i retorna false
-   if (calcularChecksum(cos) != rebut) 
-      return false;
-
-   data = cos;   // es treu el checksum
-   return true;
-}
-
-// Declaracions per a calcular la mitjana aquí
+// Variables per al càlcul de temperatura
 float temperaturas[10];
 float contador = 0;
 float media = 0;
@@ -64,83 +41,142 @@ float mediamax = 30;
 int contadormax = 0;
 int i = 0;
 
+byte calcularChecksum(const String &msg) {
+   byte suma = 0;
+   for (unsigned int k = 0; k < msg.length(); k++) {
+      suma += (byte)msg[k];
+   }
+   return suma;
+}
 
+bool verificarChecksum(String &data) {
+   int pos = data.lastIndexOf('*');
+   if (pos == -1 || (unsigned int)data.length() != (unsigned int)pos + 3) 
+      return false;
 
-void setup() {
+   char c1 = data.charAt(pos + 1);
+   char c2 = data.charAt(pos + 2);
+   if (!isxdigit(c1) || !isxdigit(c2)) 
+      return false;
 
-   Serial.begin(9600);
-   mySerial.begin(9600);
-   
-   // Reduïm el timeout que es genera al llegir els strings
-   mySerial.setTimeout(10);
-   Serial.setTimeout(10);
-   
-   pinMode(ledStatusPin, OUTPUT); // LED Status
-   pinMode(ledComunicacioPin, OUTPUT); // LED Comunicació
-   pinMode(buzzerPin, OUTPUT); // Buzzer
+   byte rebut = (byte)strtol(data.substring(pos + 1).c_str(), NULL, 16);
+   String cos = data.substring(0, pos);
+
+   if (calcularChecksum(cos) != rebut) 
+      return false;
+
+   data = cos;
+   return true;
+}
+
+void simulate_orbit(unsigned long currentMillis, double inclination, int ecef) {
+   double time = (currentMillis / 1000.0) * TIME_COMPRESSION;
+   double angle = 2 * PI * (time / real_orbital_period);
+   double x = r * cos(angle);
+   double y = r * sin(angle) * cos(inclination);
+   double z = r * sin(angle) * sin(inclination);
+
+   if (ecef) {
+      double theta = EARTH_ROTATION_RATE * time;
+      double x_ecef = x * cos(theta) - y * sin(theta);
+      double y_ecef = x * sin(theta) + y * cos(theta);
+      x = x_ecef;
+      y = y_ecef;
+   }
+
+   // Format curt per no saturar el port sèrie ni bloquejar SoftwareSerial
+   Serial.print("6:");
+   Serial.print(x, 0);
+   Serial.print(":");
+   Serial.print(y, 0);
+   Serial.print(":");
+   Serial.println(z, 0);
 }
 
 
+void setup() {
+   Serial.begin(9600);
+   mySerial.begin(9600);
+   
+   mySerial.setTimeout(50);
+   Serial.setTimeout(50);
+   
+   pinMode(ledStatusPin, OUTPUT);
+   pinMode(ledComunicacioPin, OUTPUT);
+   pinMode(buzzerPin, OUTPUT);
+
+   previousMillisComunicacio = millis();
+
+   // Inicialització del simulador orbital
+   nextUpdate = MILLIS_BETWEEN_UPDATES;
+   r = R_EARTH + ALTITUDE;
+   real_orbital_period = 2 * PI * sqrt(pow(r, 3) / (G * M));
+}
 
 void loop() {
+   unsigned long currentTime = millis();
 
    // 1. RECEPCIÓ DEL SATÈL·LIT
    if (mySerial.available()) {
       String data = mySerial.readStringUntil('\n'); 
       data.trim(); 
 
-      // Verificació del checksum: si falla, el missatge es descarta
       if (data.length() > 0) {
          if (verificarChecksum(data)) {
-            Serial.println(data);   // a Python només arriben missatges vàlids, sense checksum
+            Serial.println(data);   // A Python només arriben missatges vàlids
+            digitalWrite(ledComunicacioPin, LOW);
+            previousMillisComunicacio = currentTime;
          } else {
-            Serial.print("5:ErrorChecksum:");   // avís per a Python (comptador d'errors)
+            Serial.print("5:ErrorChecksum:");
             Serial.println(data);
-            data = "";   // descartat: ja no es processa res més d'aquest missatge
+            data = "";
          }
       }
 
-      // Led status i calcul de mitjana local
+      // Led status i càlcul de mitjana local
       if (data.startsWith("1:")) {
          digitalWrite(ledStatusPin, HIGH);
          ledStatus = true;
-         previousMillisStatus = millis(); 
+         previousMillisStatus = currentTime; 
 
          if (calcularMitjana == true) {
             int inici = data.indexOf(":T:");
             if (inici != -1) {
                inici += 3;
                int fi = data.indexOf(":", inici);
-               
-               temperaturas[i] = data.substring(inici, fi).toFloat();
+               if (fi != -1) {
+                  temperaturas[i] = data.substring(inici, fi).toFloat();
+                  i++;
 
-               if (i == 9) {
-                  contador = 0;
+                  if (i == 10) {
+                     contador = 0;
+                     for (int d = 0; d < 10; d++) {
+                        contador += temperaturas[d]; 
+                     }
+                     
+                     media = contador / 10.0;
+                     Serial.print("4:Media:");
+                     Serial.println(media);
 
-                  for (int d = 0; d < 10; d++)
-                     contador = contador + temperaturas[d]; 
-                  
-                  media = contador / 10;
-                  Serial.print("4:Media:");
-                  Serial.println(media);
+                     for (int j = 0; j < 9; j++) {
+                        temperaturas[j] = temperaturas[j + 1];
+                     }
+                     i = 9;
 
-                  for (int j = 0; j < 9; j++) 
-                     temperaturas[j] = temperaturas[j + 1];
-                  i = 8;
-
-                  if (media > mediamax) {
-                     contadormax++;
-                     if (contadormax == 3) {
-                        Serial.println("Límite temperatura");
-                        tone(buzzerPin, 2000);        
-                        previousMillisBuzzer = millis();
+                     if (media > mediamax) {
+                        contadormax++;
+                        if (contadormax >= 3) {
+                           Serial.println("Límite temperatura");
+                           tone(buzzerPin, 2000);
+                           buzzerActiu = true;
+                           previousMillisBuzzer = currentTime;
+                           contadormax = 0;
+                        }
+                     } else {
                         contadormax = 0;
                      }
-                  } else {
-                     contadormax = 0;
                   }
                }
-               i = i + 1; 
             }
          }
       }
@@ -148,57 +184,61 @@ void loop() {
       // Heartbeat
       if (data.startsWith("3:")) {
          digitalWrite(ledComunicacioPin, LOW);
-         previousMillisComunicacio = millis(); 
+         previousMillisComunicacio = currentTime; 
       } 
 
-      // Alarma si es supera el límit de temperatura
+      // Alarma rebuda des del satèl·lit
       if (data == "Límite temperatura") {
          tone(buzzerPin, 2000);
-         previousMillisBuzzer = millis();
+         buzzerActiu = true;
+         previousMillisBuzzer = currentTime;
       }
    }
 
    // Control de temps per al LED de Status 
-   if (ledStatus && (millis() - previousMillisStatus >= intervalLed)) {
+   if (ledStatus && (currentTime - previousMillisStatus >= intervalLed)) {
       digitalWrite(ledStatusPin, LOW);
       ledStatus = false;
    }
 
    // Control de temps per al LED de fallo de comunicació 
-   if (millis() - previousMillisComunicacio >= intervalLedComunicacio) {
+   if (currentTime - previousMillisComunicacio >= intervalLedComunicacio) {
       digitalWrite(ledComunicacioPin, HIGH);
    }
 
    // Control de temps per al Buzzer 
-   if (millis() - previousMillisBuzzer >= intervalBuzzer) {
+   if (buzzerActiu && (currentTime - previousMillisBuzzer >= intervalBuzzer)) {
       noTone(buzzerPin);
+      buzzerActiu = false;
    }
-
-
 
    // 2. RECEPCIÓ DES DE PYTHON
    if (Serial.available()) {
       String mensaje = Serial.readStringUntil('\n'); 
       mensaje.trim();
-      mySerial.println(mensaje);
+      
+      if (mensaje.length() > 0) {
+         mySerial.println(mensaje);
 
-      // Calcular la mitjana aquí
-      if (mensaje == "TerraCalcul") {
-         calcularMitjana = true;
-         i = 0;
-         contadormax = 0;
+         if (mensaje == "TerraCalcul") {
+            calcularMitjana = true;
+            i = 0;
+            contadormax = 0;
+         }
+         else if (mensaje.startsWith("LimiteTemperatura:")) {
+            mediamax = mensaje.substring(18).toFloat();
+            contadormax = 0;
+         }
+         else if (mensaje == "SatelitCalcul") {
+            calcularMitjana = false;
+            contadormax = 0;
+         }
       }
+   }
 
-      // Actualització del nou límit de temperatura
-      if (mensaje.startsWith("LimiteTemperatura:")) {
-         mediamax = mensaje.substring(18).toFloat();
-         contadormax = 0;
-      }
-
-      // Transferir el calcul de la mitjana al satelit
-      if (mensaje == "SatelitCalcul") {
-         calcularMitjana = false;
-         contadormax = 0;
-      }
+   // 3. SIMULADOR ORBITAL
+   if (currentTime >= nextUpdate) {
+      simulate_orbit(currentTime, 0, 0);
+      nextUpdate = currentTime + MILLIS_BETWEEN_UPDATES;
    }
 }

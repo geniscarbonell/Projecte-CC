@@ -1,5 +1,5 @@
 #include <SoftwareSerial.h>
-#include <Servo.h>
+#include <ServoTimer2Plus.h> // Evita conflictes d'interrupcions amb SoftwareSerial
 #include <DHT.h>
 
 SoftwareSerial mySerial(10, 11);  // RX, TX
@@ -18,28 +18,29 @@ const int trigPin = 9;
 const int echoPin = 8;
 const int servoPin = 12;
 
-// Variables Radar (1 grau cada 50ms = 20 graus/segon -> envia 1 dada cada 10 graus)
-Servo servoMotor;
+// Variables Radar
+ServoTimer2Plus servoMotor;
 float anguloActual = 0;
-float angulo = 1.0; 
-unsigned long duracionServo = 0;
+float angulo = 1.0;
+bool modoRastreo = true; // Controla si fa escombrat o està fix
 const long intervalServo = 50;
 unsigned long anterior = 0;
+unsigned long duracionServo = 0;
 unsigned long anteriorEnvioRadar = 0;
-const long intervalEnvioRadar = 500; // Enviament cada mig segon (500 ms)
+const long intervalEnvioRadar = 3000;
 float distancia = 0;
 
-// Controls de temps de leds i sensor 
+// Controls de temps de leds i sensor
 unsigned long nextHT = 0;
 unsigned long nextTimeoutHT = 0;
 unsigned long previousMillis = 0;
 unsigned long previousLatido = 0;
 
-unsigned long intervalEnviament = 2000;
+unsigned long intervalEnviament = 5000;
 const long intervalLed = 1000;
 bool esperandoTimeout = false;
 bool led = false;
-const long latido = 6000;
+const long latido = 15000;
 
 bool enviarDatos = true;
 
@@ -52,57 +53,51 @@ int contadormax = 0;
 int i = 0;
 bool calcularMitjana = false;
 
-// Simulació d'errors de transmissió (s'activa des de l'estació de terra)
 bool simularError = false;
 
+// Converteix graus (0-180) a microsegons (750-2250) per ServoTimer2
+int grausAPuls(int graus) {
+  return map(graus, 0, 180, 750, 2250);
+}
 
-// Checksum: suma de tots els bytes del missatge, truncada a 1 byte (mòdul 256)
 byte calcularChecksum(const String &msg) {
   byte suma = 0;
   for (unsigned int k = 0; k < msg.length(); k++) {
-    suma += (byte)msg[k];   // el byte desborda i queda truncat automàticament
+    suma += (byte)msg[k];
   }
   return suma;
 }
 
-// Envia un missatge amb el format  <missatge>*<checksum en hexadecimal>
 void enviarMensaje(String msg) {
-  // 1. Es calcula el checksum del missatge ORIGINAL
   byte cs = calcularChecksum(msg);
 
-  // 2. Si la simulació està activa, s'altera el missatge DESPRÉS de calcular el checksum
-  //    (aproximadament 1 de cada 3 missatges: es canvia 1 bit d'un caràcter a l'atzar)
   if (simularError && msg.length() > 0 && random(3) == 0) {
     int pos = random(msg.length());
     msg.setCharAt(pos, msg[pos] ^ 0x01);
   }
 
-  // 3. Es transmet el missatge (potser alterat) amb el checksum original
   mySerial.print(msg);
   mySerial.print('*');
-  if (cs < 16) mySerial.print('0');   // sempre 2 dígits hexadecimals
+  if (cs < 16) mySerial.print('0');
   mySerial.println(cs, HEX);
 }
 
-
 void setup() {
-  
   Serial.begin(9600);
   mySerial.begin(9600);
   dht.begin();
-  mySerial.setTimeout(10);
-  randomSeed(analogRead(A0));   // A0 sense connectar -> llavor aleatòria
-  
+ 
+  mySerial.setTimeout(500);
+  randomSeed(analogRead(A0));
+ 
   pinMode(ledEnviamentPin, OUTPUT);
   pinMode(ledErrorPin, OUTPUT);
 
-  // Configuració Radar
   pinMode(trigPin, OUTPUT);
   pinMode(echoPin, INPUT);
   servoMotor.attach(servoPin);
-  servoMotor.write(0);
+  servoMotor.write(grausAPuls(0));
 }
-
 
 void loop() {
 
@@ -114,53 +109,56 @@ void loop() {
     if (mensaje == "Parar") {
       enviarDatos = false;
     }
-
-    if (mensaje == "Reanudar") {
+    else if (mensaje == "Reanudar") {
       enviarDatos = true;
     }
-
-    if (mensaje == "SatelitCalcul") {
+    else if (mensaje == "SatelitCalcul") {
       calcularMitjana = true;
       i = 0;
       contadormax = 0;
     }
-
-    if (mensaje == "TerraCalcul") {
+    else if (mensaje == "TerraCalcul") {
       calcularMitjana = false;
       i = 0;
       contadormax = 0;
     }
-
-    if (mensaje == "ErrorOn") {
+    else if (mensaje == "ErrorOn") {
       simularError = true;
     }
-
-    if (mensaje == "ErrorOff") {
+    else if (mensaje == "ErrorOff") {
       simularError = false;
     }
-
-    // Actualització del nou límit de temperatura
-    if (mensaje.startsWith("LimiteTemperatura:")) {
+    else if (mensaje.startsWith("LimiteTemperatura:")) {
       mediamax = mensaje.substring(18).toFloat();
       contadormax = 0;
     }
-
-    // Actualització de la nova frequència denviament de dades de temperatura i humitat
-    if (mensaje.startsWith("Frecuencia:")) {
+    else if (mensaje.startsWith("Frecuencia:")) {
       unsigned long novaFreq = mensaje.substring(11).toInt();
       if (novaFreq >= 1000) {
         intervalEnviament = novaFreq;
         nextHT = millis() + intervalEnviament;
-      } 
-    } 
+      }
+    }
+    // NOU: Control del mode rastreig del radar
+    else if (mensaje == "ModoRastreo") {
+      modoRastreo = true;
+    }
+    // NOU: Fixar el radar a un angle concret
+    else if (mensaje.startsWith("Angulo:")) {
+      float nouAngle = mensaje.substring(7).toFloat();
+      if (nouAngle >= 0 && nouAngle <= 180) {
+        modoRastreo = false;
+        anguloActual = nouAngle;
+        servoMotor.write(grausAPuls((int)anguloActual));
+      }
+    }
   }
 
   // 2. Enviament de dades quan està actiu
   if (enviarDatos == true) {
 
-    // Ultrasons: Comprova si han passat almenys 60 mil·lisegons des de l'última lectura 
-    //            per evitar que els ecos d'un pols anterior interfereixin amb el següent
-    if (millis() - anterior >= 60) { 
+    // Ultrasons cada 60 ms
+    if (millis() - anterior >= 60) {
       anterior = millis();
       digitalWrite(trigPin, LOW);
       delayMicroseconds(2);
@@ -168,14 +166,11 @@ void loop() {
       delayMicroseconds(10);
       digitalWrite(trigPin, LOW);
 
-      // Mesura la distancia: rep quants microsegons ha tardat el eco en tornar,
-      // espera 15 ms. multiplica per la velocitat del so en cm/microsegon ,
-      // divideix entre 2 per calcular la distancia d'anada
       distancia = pulseIn(echoPin, HIGH, 15000) * 0.034 / 2;
     }
 
-    // Escombrat continu, nou angle cada 50 ms
-    if (millis() - duracionServo >= intervalServo) {
+    // Escombrat continu NOMÉS si modoRastreo és true
+    if (modoRastreo && (millis() - duracionServo >= intervalServo)) {
       duracionServo = millis();
       anguloActual = anguloActual + angulo;
 
@@ -186,13 +181,13 @@ void loop() {
         anguloActual = 0;
         angulo = -angulo;
       }
-      servoMotor.write((int)anguloActual);
+      servoMotor.write(grausAPuls((int)anguloActual));
     }
 
-    // Enviament de dades del radar amb prefix "2:" cada mig segon (500 ms)
+    // Enviament de dades del radar
     if (millis() - anteriorEnvioRadar >= intervalEnvioRadar) {
       anteriorEnvioRadar = millis();
-      enviarMensaje("2:" + String(anguloActual) + ":" + String(distancia));
+      enviarMensaje("2:" + String((int)anguloActual) + ":" + String(distancia));
     }
 
     // Temperatura i humitat
@@ -224,10 +219,10 @@ void loop() {
           if (i == 10) {
             contador = 0;
             for (int d = 0; d < 10; d++) {
-              contador = contador + temperaturas[d];
+              contador += temperaturas[d];
             }
 
-            media = contador / 10;
+            media = contador / 10.0;
             enviarMensaje("4:Media:" + String(media));
 
             for (int j = 0; j < 9; j++) {
@@ -237,7 +232,7 @@ void loop() {
 
             if (media > mediamax) {
               contadormax++;
-              if (contadormax == 3) {
+              if (contadormax >= 3) {
                 enviarMensaje("Límite temperatura");
                 contadormax = 0;
               }
@@ -249,13 +244,11 @@ void loop() {
       }
     }
 
-    // Control de temps per al LED de fallo del sensor DHT
     if (esperandoTimeout && (millis() >= nextTimeoutHT)) {
       digitalWrite(ledErrorPin, HIGH);
     }
   }
 
-  // Control de temps per al LED de status
   if (led && (millis() - previousMillis >= intervalLed)) {
     digitalWrite(ledEnviamentPin, LOW);
     led = false;

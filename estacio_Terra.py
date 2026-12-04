@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import datetime
 import threading
 import time
@@ -9,6 +10,7 @@ import queue
 import serial
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.patches import Circle
 
 
 # Canvia el numero del COM al que et surti al arduino
@@ -21,6 +23,21 @@ simulando_error = False
 errores_descartados = 0
 
 LOG_FILE = "registro_eventos.txt"
+
+# --- VARIABLES Y CONSTANTES DE LA ÓRBITA ---
+R_EARTH = 6371000  # Radio de la Tierra en metros
+regex_orbita = re.compile(r"Position: \(X: ([\d\.-]+) m, Y: ([\d\.-]+) m, Z: ([\d\.-]+) m\)")
+
+orbita_x = []
+orbita_y = []
+orbita_z = 0.0
+
+ventana_orbita = None
+canvas_orbita = None
+ax_orbita = None
+plot_orbita = None
+scatter_ultimo = None
+corte_tierra = None
 
 
 def registrar_evento(tipo, descripcion):
@@ -78,6 +95,18 @@ def recepcion():
                 if not line:
                     continue
 
+                # 1. Comprobar si es trama de posición orbital: "Position: (X: ... m, Y: ... m, Z: ... m)"
+                match_orb = regex_orbita.search(line)
+                if match_orb:
+                    try:
+                        x = float(match_orb.group(1))
+                        y = float(match_orb.group(2))
+                        z = float(match_orb.group(3))
+                        datos_grafica.put(("orbita", x, y, z))
+                    except ValueError:
+                        pass
+                    continue
+
                 trozos = line.split(':')
 
                 # Trama 1: Temperatura i Humitat -> format "1:T:25.00:H:50.00"
@@ -109,11 +138,22 @@ def recepcion():
                     except ValueError:
                         pass
 
-                # Trama 5: Error de checksum detectat per l'Arduino -> "5:ErrorChecksum:<missatge corrupte>"
+                # Trama 5: Error de checksum -> "5:ErrorChecksum:<missatge corrupte>"
                 elif trozos[0] == "5":
                     print(line)
                     datos_grafica.put(("error",))
                     registrar_evento("Alarma", f"Mensaje corrupto descartado ({line})")
+
+                # Trama 6: Posició orbital -> format "6:X:Y:Z"
+                elif trozos[0] == "6" and len(trozos) >= 4:
+                    try:
+                        x = float(trozos[1])
+                        y = float(trozos[2])
+                        z = float(trozos[3])
+                        datos_grafica.put(("orbita", x, y, z))
+                    except ValueError:
+                        pass
+
 
                 # Alarma de temperatura excesiva desde Arduino/Satélite
                 elif line == "Límite temperatura":
@@ -122,7 +162,6 @@ def recepcion():
 
                 else:
                     print(line)
-
 
     except KeyboardInterrupt:
         print("Saliendo...")
@@ -221,6 +260,84 @@ def EnviarAngulo():
         estadoRadar.config(text="Introduce un ángulo válido", fg="red")
 
 
+# --- VENTANA EMERGENTE DE ÓRBITA ---
+def abrir_ventana_orbita():
+    global ventana_orbita, canvas_orbita, ax_orbita, plot_orbita, scatter_ultimo, corte_tierra
+
+    # Si ya está abierta, traerla al frente
+    if ventana_orbita is not None and ventana_orbita.winfo_exists():
+        ventana_orbita.lift()
+        return
+
+    ventana_orbita = Toplevel(window)
+    ventana_orbita.title("Órbita Ecuatorial del Satélite (Vista Polo Norte)")
+    ventana_orbita.geometry("720x680")
+
+    def cerrar_orbita():
+        global ventana_orbita
+        ventana_orbita.destroy()
+        ventana_orbita = None
+
+    ventana_orbita.protocol("WM_DELETE_WINDOW", cerrar_orbita)
+
+    fig_orb = Figure(figsize=(6.5, 6.2), dpi=100)
+    ax_orbita = fig_orb.add_subplot(111)
+
+    plot_orbita, = ax_orbita.plot([], [], 'bo-', label='Órbita Satélite', markersize=2)
+    scatter_ultimo = ax_orbita.scatter([], [], color='red', s=50, label='Última Posición', zorder=5)
+
+    # Superficie de la Tierra
+    superficie_tierra = Circle((0, 0), R_EARTH, color='orange', fill=False, linewidth=1.5, label='Superficie Tierra')
+    ax_orbita.add_patch(superficie_tierra)
+
+    # Corte de la Tierra en Z actual
+    radio_corte = (R_EARTH**2 - orbita_z**2)**0.5 if abs(orbita_z) <= R_EARTH else 0
+    corte_tierra = Circle((0, 0), radio_corte, color='orange', fill=False, linestyle='--', label='Corte Tierra en Z')
+    ax_orbita.add_patch(corte_tierra)
+
+    ax_orbita.set_xlim(-7e6, 7e6)
+    ax_orbita.set_ylim(-7e6, 7e6)
+    ax_orbita.set_aspect('equal', 'box')
+    ax_orbita.set_xlabel('X (metros)')
+    ax_orbita.set_ylabel('Y (metros)')
+    ax_orbita.set_title('Órbita Ecuatorial del Satélite (Vista Polo Norte)')
+    ax_orbita.grid(True)
+    ax_orbita.legend(loc='upper right')
+
+    canvas_orbita = FigureCanvasTkAgg(fig_orb, master=ventana_orbita)
+    canvas_orbita.draw()
+    canvas_orbita.get_tk_widget().pack(fill=BOTH, expand=True)
+
+    # Dibujar datos acumulados hasta el momento
+    refrescar_grafica_orbita()
+
+
+def refrescar_grafica_orbita():
+    global corte_tierra
+    if ventana_orbita is None or not ventana_orbita.winfo_exists():
+        return
+
+    if orbita_x and orbita_y:
+        plot_orbita.set_data(orbita_x, orbita_y)
+        scatter_ultimo.set_offsets([[orbita_x[-1], orbita_y[-1]]])
+
+        # Actualizar círculo de corte según Z
+        if corte_tierra is not None:
+            corte_tierra.remove()
+        radio_corte = (R_EARTH**2 - orbita_z**2)**0.5 if abs(orbita_z) <= R_EARTH else 0
+        corte_tierra = Circle((0, 0), radio_corte, color='orange', fill=False, linestyle='--')
+        ax_orbita.add_patch(corte_tierra)
+
+        # Ajustar límites si el satélite sale de rango
+        max_coord = max(max(abs(x) for x in orbita_x), max(abs(y) for y in orbita_y))
+        xlim = ax_orbita.get_xlim()
+        if max_coord > abs(xlim[1]):
+            nuevo_lim = max_coord * 1.1
+            ax_orbita.set_xlim(-nuevo_lim, nuevo_lim)
+            ax_orbita.set_ylim(-nuevo_lim, nuevo_lim)
+
+    canvas_orbita.draw_idle()
+
 
 # --- CONFIGURACIÓ FINESTRA PRINCIPAL ---
 window = Tk()
@@ -253,7 +370,6 @@ pararButton.grid(row=1, column=1, padx=5, pady=5, sticky=N + S + E + W)
 reanudarButton = Button(window, text="REANUDAR", bg='blue', fg="white", font=("Helvetica", 20), command=Reanudar)
 reanudarButton.grid(row=1, column=2, padx=5, pady=5, sticky=N + S + E + W)
 
-# Prova del checksum: botó per simular errors al satèl·lit + comptador de missatges descartats
 panel_test = Frame(window)
 panel_test.grid(row=1, column=3, padx=5, pady=5, sticky=N + S + E + W)
 
@@ -295,40 +411,39 @@ panel_controles = LabelFrame(window, text="CONTROL DE CÁLCULO Y SENSORES", font
 panel_controles.grid(row=2, column=2, padx=5, pady=5, sticky=N + S + E + W)
 
 terraButton = Button(panel_controles, text="CÁLCULO ESTACIÓN TIERRA", bg='orange', fg="white", font=("Helvetica", 11), command=TerraCalcul)
-terraButton.pack(fill=X, padx=5, pady=5)
+terraButton.pack(fill=X, padx=5, pady=4)
 
 satelitButton = Button(panel_controles, text="CÁLCULO SATÉLITE", bg='purple', fg="white", font=("Helvetica", 11), command=SatelitCalcul)
-satelitButton.pack(fill=X, padx=5, pady=5)
+satelitButton.pack(fill=X, padx=5, pady=4)
 
 limiteLabel = Label(panel_controles, text="Límite de temperatura (°C):", font=("Helvetica", 10))
-limiteLabel.pack(padx=5, pady=(6, 2))
+limiteLabel.pack(padx=5, pady=(4, 1))
 
 limiteTemperatura = StringVar()
 limiteEntrada = Entry(panel_controles, textvariable=limiteTemperatura, font=("Helvetica", 12), justify=CENTER)
 limiteEntrada.pack(fill=X, padx=5, pady=2)
 
 enviarLimiteButton = Button(panel_controles, text="ENVIAR LÍMITE", bg='blue', fg="white", font=("Helvetica", 10), command=EnviarLimite)
-enviarLimiteButton.pack(fill=X, padx=5, pady=4)
+enviarLimiteButton.pack(fill=X, padx=5, pady=3)
 
 estadoLimite = Label(panel_controles, text="", font=("Helvetica", 9))
 estadoLimite.pack(padx=5)
 
 frecuenciaLabel = Label(panel_controles, text="Frecuencia de envío (s):", font=("Helvetica", 10))
-frecuenciaLabel.pack(padx=5, pady=(6, 2))
+frecuenciaLabel.pack(padx=5, pady=(4, 1))
 
 frecuenciaDatos = StringVar()
 frecuenciaEntrada = Entry(panel_controles, textvariable=frecuenciaDatos, font=("Helvetica", 12), justify=CENTER)
 frecuenciaEntrada.pack(fill=X, padx=5, pady=2)
 
 enviarFrecuenciaButton = Button(panel_controles, text="ENVIAR FRECUENCIA", bg='teal', fg="white", font=("Helvetica", 10), command=EnviarFrecuencia)
-enviarFrecuenciaButton.pack(fill=X, padx=5, pady=4)
+enviarFrecuenciaButton.pack(fill=X, padx=5, pady=3)
 
 estadoFrecuencia = Label(panel_controles, text="", font=("Helvetica", 9))
 estadoFrecuencia.pack(padx=5)
 
-# Controles de orientación del sensor de distancia (Radar)
 rastreoButton = Button(panel_controles, text="MODO RASTREO (BARRIDO)", bg='#2e7d32', fg="white", font=("Helvetica", 10), command=ActivarRastreo)
-rastreoButton.pack(fill=X, padx=5, pady=(8, 3))
+rastreoButton.pack(fill=X, padx=5, pady=(6, 3))
 
 frame_angulo = Frame(panel_controles)
 frame_angulo.pack(fill=X, padx=5, pady=2)
@@ -341,6 +456,9 @@ Button(frame_angulo, text="FIJAR", bg='#1565c0', fg="white", font=("Helvetica", 
 estadoRadar = Label(panel_controles, text="Modo: Rastreo continuo", fg="green", font=("Helvetica", 9))
 estadoRadar.pack(padx=5, pady=2)
 
+# Botón para abrir la gráfica de órbita
+orbitaButton = Button(panel_controles, text="VER ÓRBITA SATÉLITE", bg='#00695c', fg="white", font=("Helvetica", 11, "bold"), command=abrir_ventana_orbita)
+orbitaButton.pack(fill=X, padx=5, pady=(8, 4))
 
 
 # --- 3. PANELL DRETA: ESCÀNER D'ULTRASONS ---
@@ -437,7 +555,7 @@ def actualizar_radar(angulo, distancia):
     canvas_radar.tag_raise(linea_servo)
 
 
-# --- 4. PANELL INFERIOR: REGISTRE D'EVENTS (APARTAT 6.4) ---
+# --- 4. PANELL INFERIOR: REGISTRE D'EVENTS ---
 panel_eventos = LabelFrame(window, text="REGISTRO DE EVENTOS", font=("Helvetica", 12))
 panel_eventos.grid(row=3, column=0, columnspan=4, padx=5, pady=5, sticky=N + S + E + W)
 
@@ -484,8 +602,9 @@ medias = []
 
 
 def actualizar_grafica():
-    global errores_descartados
+    global errores_descartados, orbita_z
     actualizado_dht = False
+    actualizado_orbita = False
 
     while not datos_grafica.empty():
         dato = datos_grafica.get()
@@ -504,6 +623,12 @@ def actualizar_grafica():
         elif dato[0] == "radar":
             actualizar_radar(dato[1], dato[2])
 
+        elif dato[0] == "orbita":
+            orbita_x.append(dato[1])
+            orbita_y.append(dato[2])
+            orbita_z = dato[3]
+            actualizado_orbita = True
+
         elif dato[0] == "error":
             errores_descartados += 1
             erroresLabel.config(text="Mensajes descartados: " + str(errores_descartados))
@@ -521,13 +646,16 @@ def actualizar_grafica():
         eje_unico.autoscale_view(scalex=False, scaley=True)
         canvas.draw_idle()
 
-    # Esborrar punts si passen 9 segons (1 escombrat complet) sense deteccions
+    if actualizado_orbita:
+        refrescar_grafica_orbita()
+
     if puntos_verdes and (time.time() - ultima_deteccion >= 9.0):
         for punto in puntos_verdes:
             canvas_radar.delete(punto)
         puntos_verdes.clear()
 
     window.after(50, actualizar_grafica)
+
 
 actualizar_grafica()
 window.mainloop()
