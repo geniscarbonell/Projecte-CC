@@ -6,7 +6,7 @@
 
 Sistema de telemetria format per un satèl·lit i una estació de terra que rep les dades i les mostra en una gràfica en temps real.
 
-[Video explicatiu](https://drive.google.com/file/d/1YVK6f3NRIM-fzeQEjJVQF9k6bBLmN8r8/view?usp=sharing)
+[Video explicatiu](https://drive.google.com/file/d/1wd3rKkS2o32PjCbaubxpiFoKldzLqmoj/view?usp=sharing)
 
 ## 🏗️ Estructura del projecte
 
