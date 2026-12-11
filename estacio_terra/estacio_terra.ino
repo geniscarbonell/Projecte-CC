@@ -41,34 +41,6 @@ float mediamax = 30;
 int contadormax = 0;
 int i = 0;
 
-byte calcularChecksum(const String &msg) {
-   byte suma = 0;
-   for (unsigned int k = 0; k < msg.length(); k++) {
-      suma += (byte)msg[k];
-   }
-   return suma;
-}
-
-bool verificarChecksum(String &data) {
-   int pos = data.lastIndexOf('*');
-   if (pos == -1 || (unsigned int)data.length() != (unsigned int)pos + 3) 
-      return false;
-
-   char c1 = data.charAt(pos + 1);
-   char c2 = data.charAt(pos + 2);
-   if (!isxdigit(c1) || !isxdigit(c2)) 
-      return false;
-
-   byte rebut = (byte)strtol(data.substring(pos + 1).c_str(), NULL, 16);
-   String cos = data.substring(0, pos);
-
-   if (calcularChecksum(cos) != rebut) 
-      return false;
-
-   data = cos;
-   return true;
-}
-
 void simulate_orbit(unsigned long currentMillis, double inclination, int ecef) {
    double time = (currentMillis / 1000.0) * TIME_COMPRESSION;
    double angle = 2 * PI * (time / real_orbital_period);
@@ -84,7 +56,6 @@ void simulate_orbit(unsigned long currentMillis, double inclination, int ecef) {
       y = y_ecef;
    }
 
-   // Format curt per no saturar el port sèrie ni bloquejar SoftwareSerial
    Serial.print("6:");
    Serial.print(x, 0);
    Serial.print(":");
@@ -92,7 +63,6 @@ void simulate_orbit(unsigned long currentMillis, double inclination, int ecef) {
    Serial.print(":");
    Serial.println(z, 0);
 }
-
 
 void setup() {
    Serial.begin(9600);
@@ -116,82 +86,98 @@ void setup() {
 void loop() {
    unsigned long currentTime = millis();
 
-   // 1. RECEPCIÓ DEL SATÈL·LIT
-   if (mySerial.available()) {
-      String data = mySerial.readStringUntil('\n'); 
-      data.trim(); 
+   // 1. RECEPCIÓ BINÀRIA DEL SATÈL·LIT (Trames de 4 bytes)
+   if (mySerial.available() >= 4) {
+      uint8_t buffer[4];
+      mySerial.readBytes(buffer, 4);
 
-      if (data.length() > 0) {
-         if (verificarChecksum(data)) {
-            Serial.println(data);   // A Python només arriben missatges vàlids
-            digitalWrite(ledComunicacioPin, LOW);
-            previousMillisComunicacio = currentTime;
-         } else {
-            Serial.print("5:ErrorChecksum:");
-            Serial.println(data);
-            data = "";
+      // Verificació del checksum
+      uint8_t csCalculat = (buffer[0] + buffer[1] + buffer[2]) & 0xFF;
+
+      if (csCalculat != buffer[3]) {
+         Serial.println("5:ErrorChecksum:TramaBinariaCorrupta");
+         // Netegem possibles bytes residuals per mantenir l'alineació de 4 bytes
+         while (mySerial.available() > 0) {
+            mySerial.read();
          }
-      }
+      } else {
+         digitalWrite(ledComunicacioPin, LOW);
+         previousMillisComunicacio = currentTime;
 
-      // Led status i càlcul de mitjana local
-      if (data.startsWith("1:")) {
-         digitalWrite(ledStatusPin, HIGH);
-         ledStatus = true;
-         previousMillisStatus = currentTime; 
+         // Desempaquetament a nivell de bit
+         uint8_t tipo = (buffer[0] & 0b11100000) >> 5;
+         uint16_t datoA = ((uint16_t)(buffer[0] & 0b00011111) << 8) | buffer[1];
+         uint8_t datoB = buffer[2];
 
-         if (calcularMitjana == true) {
-            int inici = data.indexOf(":T:");
-            if (inici != -1) {
-               inici += 3;
-               int fi = data.indexOf(":", inici);
-               if (fi != -1) {
-                  temperaturas[i] = data.substring(inici, fi).toFloat();
-                  i++;
+         // Reconstrucció del missatge per enviar-lo a Python
+         if (tipo == 1) {
+            float t = (datoA / 100.0) - 40.0;
+            float h = (float)datoB;
+            Serial.print("1:T:");
+            Serial.print(t, 2);
+            Serial.print(":H:");
+            Serial.println(h, 2);
 
-                  if (i == 10) {
-                     contador = 0;
-                     for (int d = 0; d < 10; d++) {
-                        contador += temperaturas[d]; 
-                     }
-                     
-                     media = contador / 10.0;
-                     Serial.print("4:Media:");
-                     Serial.println(media);
+            // LED status i càlcul de mitjana local
+            digitalWrite(ledStatusPin, HIGH);
+            ledStatus = true;
+            previousMillisStatus = currentTime;
 
-                     for (int j = 0; j < 9; j++) {
-                        temperaturas[j] = temperaturas[j + 1];
-                     }
-                     i = 9;
+            if (calcularMitjana == true) {
+               temperaturas[i] = t;
+               i++;
 
-                     if (media > mediamax) {
-                        contadormax++;
-                        if (contadormax >= 3) {
-                           Serial.println("Límite temperatura");
-                           tone(buzzerPin, 2000);
-                           buzzerActiu = true;
-                           previousMillisBuzzer = currentTime;
-                           contadormax = 0;
-                        }
-                     } else {
+               if (i == 10) {
+                  contador = 0;
+                  for (int d = 0; d < 10; d++) {
+                     contador += temperaturas[d]; 
+                  }
+                  
+                  media = contador / 10.0;
+                  Serial.print("4:Media:");
+                  Serial.println(media);
+
+                  for (int j = 0; j < 9; j++) {
+                     temperaturas[j] = temperaturas[j + 1];
+                  }
+                  i = 9;
+
+                  if (media > mediamax) {
+                     contadormax++;
+                     if (contadormax >= 3) {
+                        Serial.println("Límite temperatura");
+                        tone(buzzerPin, 2000);
+                        buzzerActiu = true;
+                        previousMillisBuzzer = currentTime;
                         contadormax = 0;
                      }
+                  } else {
+                     contadormax = 0;
                   }
                }
             }
+         } 
+         else if (tipo == 2) {
+            float dist = datoA / 10.0;
+            Serial.print("2:");
+            Serial.print(datoB);
+            Serial.print(":");
+            Serial.println(dist, 1);
+         } 
+         else if (tipo == 3) {
+            Serial.println("3:");
+         } 
+         else if (tipo == 4) {
+            float med = (datoA / 100.0) - 40.0;
+            Serial.print("4:Media:");
+            Serial.println(med, 2);
+         } 
+         else if (tipo == 5) {
+            Serial.println("Límite temperatura");
+            tone(buzzerPin, 2000);
+            buzzerActiu = true;
+            previousMillisBuzzer = currentTime;
          }
-      }
-
-      // Heartbeat
-      if (data.startsWith("3:")) {
-         digitalWrite(ledComunicacioPin, LOW);
-         previousMillisComunicacio = currentTime; 
-      } 
-
-      // Alarma rebuda des del satèl·lit
-      if (data == "Límite temperatura") {
-         tone(buzzerPin, 2000);
-         buzzerActiu = true;
-         previousMillisBuzzer = currentTime;
       }
    }
 

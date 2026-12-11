@@ -18,16 +18,22 @@ const int trigPin = 9;
 const int echoPin = 8;
 const int servoPin = 12;
 
+// --- CONSTANTS DE FREQÜÈNCIA D'ENVIAMENT (MODIFICABLES) ---
+const long intervalEnvioRadar = 250;     // Abans 3000 ms -> Ara cada 250 ms (4 cops/segon)
+unsigned long intervalEnviament = 1000;  // Abans 5000 ms -> Ara cada 1000 ms (1 cop/segon)
+const unsigned long minIntervalEnviament = 200; // Permet baixar fins a 0.2 s des de Terra
+const long intervalServo = 30;           // Escombrat del servo més fluid (abans 50 ms)
+const long latido = 15000;               // Heartbeat cada 15 s
+// ----------------------------------------------------------
+
 // Variables Radar
 ServoTimer2Plus servoMotor;
 float anguloActual = 0;
 float angulo = 1.0;
-bool modoRastreo = true; // Controla si fa escombrat o està fix
-const long intervalServo = 50;
+bool modoRastreo = true;
 unsigned long anterior = 0;
 unsigned long duracionServo = 0;
 unsigned long anteriorEnvioRadar = 0;
-const long intervalEnvioRadar = 3000;
 float distancia = 0;
 
 // Controls de temps de leds i sensor
@@ -36,11 +42,9 @@ unsigned long nextTimeoutHT = 0;
 unsigned long previousMillis = 0;
 unsigned long previousLatido = 0;
 
-unsigned long intervalEnviament = 5000;
 const long intervalLed = 1000;
 bool esperandoTimeout = false;
 bool led = false;
-const long latido = 15000;
 
 bool enviarDatos = true;
 
@@ -60,29 +64,31 @@ int grausAPuls(int graus) {
   return map(graus, 0, 180, 750, 2250);
 }
 
-byte calcularChecksum(const String &msg) {
-  byte suma = 0; // Este es el numero que solo puede ir de 0 a 255
-  for (unsigned int k = 0; k < msg.length(); k++) { // recorre el mensaje
-    suma += (byte)msg[k]; // Coge la letra que vale k en msg, la pasa a byte y lo suma a suma
+// Compacta i envia una trama de 4 bytes (32 bits) en binari
+void enviarTramaBinaria(uint8_t tipo, int datoA, uint8_t datoB) {
+  uint8_t buffer[4];
+
+  // Limitem el rang de datoA a 13 bits (0 .. 8191)
+  uint16_t a = constrain(datoA, 0, 8191);
+
+  // Empaquetament a nivell de bit:
+  // Byte 0: [Tipus: 3 bits][Dada A alta: 5 bits]
+  // Byte 1: [Dada A baixa: 8 bits]
+  // Byte 2: [Dada B: 8 bits]
+  // Byte 3: [Checksum: 8 bits]
+  buffer[0] = ((tipo & 0b00000111) << 5) | ((a >> 8) & 0b00011111);
+  buffer[1] = a & 0xFF;
+  buffer[2] = datoB;
+  buffer[3] = (buffer[0] + buffer[1] + buffer[2]) & 0xFF;
+
+  // Simulació d'error: inverteix 1 bit aleatori DESPRÉS de calcular el checksum
+  if (simularError && random(3) == 0) {
+    int bytePos = random(3);
+    buffer[bytePos] ^= (1 << random(8));
   }
-  return suma;
-}
 
-void enviarMensaje(String msg) {
-  // 1. Es calcula el checksum del missatge ORIGINAL
-  byte cs = calcularChecksum(msg);
-
-  // 2. Si la simulació està activa, s'altera el missatge DESPRÉS de calcular el checksum
-  if (simularError && msg.length() > 0 && random(3) == 0) {
-    int pos = random(msg.length());
-    msg.setCharAt(pos, msg[pos] ^ 0x01);
-  }
-
-  // 3. Es transmet el missatge (potser alterat) amb el checksum original
-  mySerial.print(msg);
-  mySerial.print('*');
-  if (cs < 16) mySerial.print('0'); // sempre 2 dígits hexadecimals
-  mySerial.println(cs, HEX);
+  // Enviament en cru (binari)
+  mySerial.write(buffer, 4);
 }
 
 void setup() {
@@ -137,16 +143,14 @@ void loop() {
     }
     else if (mensaje.startsWith("Frecuencia:")) {
       unsigned long novaFreq = mensaje.substring(11).toInt();
-      if (novaFreq >= 1000) {
+      if (novaFreq >= minIntervalEnviament) {
         intervalEnviament = novaFreq;
         nextHT = millis() + intervalEnviament;
       }
     }
-    // NOU: Control del mode rastreig del radar
     else if (mensaje == "ModoRastreo") {
       modoRastreo = true;
     }
-    // NOU: Fixar el radar a un angle concret
     else if (mensaje.startsWith("Angulo:")) {
       float nouAngle = mensaje.substring(7).toFloat();
       if (nouAngle >= 0 && nouAngle <= 180) {
@@ -187,10 +191,10 @@ void loop() {
       servoMotor.write(grausAPuls((int)anguloActual));
     }
 
-    // Enviament de dades del radar
+    // Enviament de dades del radar (Tipus 2: Distància * 10, Angle)
     if (millis() - anteriorEnvioRadar >= intervalEnvioRadar) {
       anteriorEnvioRadar = millis();
-      enviarMensaje("2:" + String((int)anguloActual) + ":" + String(distancia));
+      enviarTramaBinaria(2, (int)(distancia * 10), (uint8_t)anguloActual);
     }
 
     // Temperatura i humitat
@@ -213,7 +217,8 @@ void loop() {
         digitalWrite(ledEnviamentPin, HIGH);
         previousMillis = millis();
 
-        enviarMensaje("1:T:" + String(t) + ":H:" + String(h));
+        // Tipus 1: Temp amb offset +40°C i 2 decimals, Humitat entera
+        enviarTramaBinaria(1, (int)((t + 40.0) * 100), (uint8_t)h);
 
         if (calcularMitjana) {
           temperaturas[i] = t;
@@ -226,7 +231,8 @@ void loop() {
             }
 
             media = contador / 10.0;
-            enviarMensaje("4:Media:" + String(media));
+            // Tipus 4: Mitjana amb offset +40°C i 2 decimals
+            enviarTramaBinaria(4, (int)((media + 40.0) * 100), 0);
 
             for (int j = 0; j < 9; j++) {
               temperaturas[j] = temperaturas[j + 1];
@@ -236,7 +242,8 @@ void loop() {
             if (media > mediamax) {
               contadormax++;
               if (contadormax >= 3) {
-                enviarMensaje("Límite temperatura");
+                // Tipus 5: Alarma de temperatura
+                enviarTramaBinaria(5, 0, 0);
                 contadormax = 0;
               }
             } else {
@@ -257,9 +264,9 @@ void loop() {
     led = false;
   }
 
-  // Heartbeat
+  // Heartbeat (Tipus 3)
   if (millis() - previousLatido >= latido) {
     previousLatido = millis();
-    enviarMensaje("3:");
+    enviarTramaBinaria(3, 0, 0);
   }
 }
