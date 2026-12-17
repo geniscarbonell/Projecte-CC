@@ -1,26 +1,29 @@
 # 🛰️ Projecte sistema satèl·lit · Grup 10
 
+<img width="1472" height="741" alt="image" src="https://github.com/user-attachments/assets/3fff2dde-c11a-4fae-b26d-3ff34995d63e" />
+
+
 **✍️ Autors:** Ariadna Lidón, Hector Bolinches i Genís Carbonell
 
-## Descripció
+## Descripció<br>
 
-Sistema de telemetria format per un satèl·lit i una estació de terra que rep les dades i les mostra en una gràfica en temps real.
 
-[Video explicatiu](https://drive.google.com/file/d/1wd3rKkS2o32PjCbaubxpiFoKldzLqmoj/view?usp=sharing)
+#### Sistema de telemetria format per una unitat embarcada en un simulador de satèl·lit i una estació base a terra que rep les dades i les mostra en una gràfica en temps real. El satèl·lit recull paràmetres de l'entorn i els transmet mitjançant un mòdul LoRa. A terra, l'estació rep, valida i processa aquesta informació i la presenta mitjançant una interfície digital organitzada y futurista.
+<br>
 
 ## 🏗️ Estructura del projecte
 
-| Component | Funció |
-|---|---|
-| **Satèl·lit** | Un sensor de temperatura i humitat mesura les dades i les envia per port sèrie a l'estació de terra. Un sensor ultrasònic detecta els objectes propers i mostra els valors en una gràfica radar. |
-| **Estació de terra** | Programa en Python que llegeix les dades i les representa en una gràfica. Permet iniciar, parar, reprendre la recepció, calcular mitjanes, valors màxims i avisar a l'usuari quan es detecta un error de comunicació o de detecció|
+| Component | Funció | Imatge |
+| :--- | :--- | :---: |
+| **Satèl·lit** | Un sensor de temperatura i humitat mesura les dades i les envia per radiofreqüència a l'estació de terra amb el mòdul LoRa. Un sensor ultrasònic pot detectar els objectes propers escombrant amb un angle de 180º i mostra els valors en una gràfica radar. | ![Sensor](ruta-de-la-imatge.png) |
+| **Estació de terra** | Programa en Python que llegeix les dades i les representa en una gràfica. Permet iniciar, parar, reprendre la recepció, calcular mitjanes, valors màxims i avisar a l'usuari quan es detecta un error de comunicació o de detecció. | — |
 
 
 ## ✅ Requisits
 
-- 🤖 Arduino Uno, sensor DHT i LEDs
-- 🐍Python 3.x amb les llibreries:
-- ⚙️Servomotor y mòdul ultrasònic
+#### - 🤖 Arduino Uno, Buzzer, sensor DHT i LEDs
+#### - 🐍Python 3.x amb les llibreries
+#### - ⚙️Servomotor y mòdul ultrasònic
 ```
   pip install pyserial matplotlib
 ```
@@ -35,7 +38,15 @@ Sistema de telemetria format per un satèl·lit i una estació de terra que rep 
 ```
    estacio_Terra.py
 ```
-6. Usa els botons INICIAR, PARAR, REANUDAR CALCULAR MITJANA TEMPERATURA I HUMITAT I CANVIAR FREQÜÈNCIA D'ENVIAMENT DE DADES per controlar la recepció.
+6. Usa els botons:<br>
+   -INICIAR <br>
+   -ATURAR <br>
+   -REPRENDRE FLUX <br>
+   -CÀLCUL ESTACIÓ TERRA <br>
+   -CÀLCUL A BORD DE SATÈL·LIT <br>
+   -CANVIAR FREQÜÈNCIA D'ENVIAMENT DE DADES <br>
+   -RADAR <br>
+   -VEURE ÒRBITA SATÈL·LIT
 
 ## 📢 Estat actual
 
