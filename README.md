@@ -8,10 +8,14 @@
 ## Descripció<br>
 
 
-#### Sistema de telemetria format per una unitat embarcada en un simulador de satèl·lit i una estació base a terra que rep les dades i les mostra en una gràfica en temps real. El satèl·lit recull paràmetres de l'entorn i els transmet mitjançant un mòdul LoRa. A terra, l'estació rep, valida i processa aquesta informació i la presenta mitjançant una interfície digital organitzada y futurista.
+#### Aquest projecte tracta de desenvolupar un sistema de monitoratge i telemetria que inclou un satèl·lit i una estació de terra. L’objectiu és simular alguns dels paràmetres de comunicació que es fan servir als satèl·lits reals en òrbita.
+
+#### El sistema recull dades ambientals i de distància amb diversos sensors del satèl·lit, les envia a l'estació de terra i les mostra en temps real amb una interfície gràfica feta en Python.
+
+#### També inclou sistemes per detectar errors de comunicació, un registre d'esdeveniments i un simulador orbital que mostra gràficament on és el satèl·lit.
 <br>
 
-## 🏗️ Estructura del projecte
+## 🏗️ Arquitectua del sistema
 
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
