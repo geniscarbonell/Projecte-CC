@@ -19,8 +19,22 @@
 
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
-| **Satèl·lit** | Un sensor de temperatura i humitat mesura les dades i les envia per radiofreqüència a l'estació de terra amb el mòdul LoRa. Un sensor ultrasònic pot detectar els objectes propers escombrant amb un angle de 180º i mostra els valors en una gràfica radar. | ![Sensor](ruta-de-la-imatge.png) |
-| **Estació de terra** | Programa en Python que llegeix les dades i les representa en una gràfica. Permet iniciar, parar, reprendre la recepció, calcular mitjanes, valors màxims i avisar a l'usuari quan es detecta un error de comunicació o de detecció. | — |
+| **Satèl·lit** | És l'encarregat de captar les dades de l'entorn i transmetre-les a l'estació terra:<br><br>**Monitoratge ambiental<br>Detecció d'objectes<br>Gestió d'alarmes<br>Comunicació**.|<img width="1100" height="600" alt="Satélite dorado sobre la Tierra" src="https://github.com/user-attachments/assets/60074559-ec5d-4c24-8798-4f2ccc271499" />|
+| **Estació de terra** | Programa en Python que s'encarrega de processar i representar la informació enviada pel satèl·lit:<br><br>**Interpretació de dades<br>Visualització temperatura i humitat<br>Radar ultrasònic<br>Control recepció de dades<br>Càlcul mitjanes i màxims<br>Detecció d'errors de comunicació<br>Simulació orbital**| <img width="1672" height="941" alt="Centro de Control Terra en Órbita" src="https://github.com/user-attachments/assets/eb3526d0-1ec6-475e-bf35-f39ca30fdd2a" /> |
+
+## ⚙️ 4. Components i tecnologies
+
+### Hardware
+
+| Component | Funció | Imatge |
+| :--- | :--- | :---: |
+| Arduino Uno | Unitat de control del satèl·lit |<img width="293" height="144" alt="2075382-501" src="https://github.com/user-attachments/assets/618b66cf-6899-406b-8cba-d98dabb01868" />|
+| Sensor DHT11 | Mesura de temperatura i humitat |<img width="293" height="144" alt="image-7-696x392" src="https://github.com/user-attachments/assets/29a9582b-3258-46fa-8110-05eb7fc46e47" />|
+| Sensor ultrasònic | Mesura de distància |
+|
+| Servomotor | Orientació del sensor ultrasònic |
+| LEDs | Senyalització de l'estat del sistema |
+| Buzzer | Senyalització acústica d'alarma |
 
 
 ## ✅ Requisits
