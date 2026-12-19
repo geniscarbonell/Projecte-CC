@@ -1,16 +1,16 @@
 import os
-import re
-from datetime import datetime
-import threading
 import time
 import math
-from tkinter import *
+import threading
 import queue
+from collections import deque
+from datetime import datetime
+from tkinter import *
 
+import numpy as np
 import serial
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.patches import Circle
 
 
 # --- PALETA HUD TÀCTIC (ESTIL SCI-FI SOBRI: NEGRE + VERMELL + CIAN) ---
@@ -18,6 +18,7 @@ BG_MAIN = "#07090E"        # Negre profund
 BG_PANEL = "#0D111A"       # Gris carbó molt fosc
 BG_HEADER = "#121826"      # Barra superior de cada mòdul
 BG_INPUT = "#151C2B"       # Camps d'entrada i consola
+BG_RADAR = "#0B101B"       # Fons del semicercle del radar
 BORDER_DIM = "#1E293B"     # Vora fina estructural
 BORDER_GLOW = "#334155"    # Vora de botons
 
@@ -32,55 +33,87 @@ HUD_CYAN_DARK = "#0C2D42"  # Fons tènue cian
 FONT_HUD = "Consolas"      # Tipografia tècnica monoespaiada
 
 
+# --- VALORS PER DEFECTE (han de coincidir amb els de satelit.ino i estacio_terra.ino) ---
+FREQ_DEFECTE_S = 5.0       # Temperatura/humitat cada 5 s
+FREQ_MIN_S = 2.0           # Mínim 2 s (el DHT11 no pot mesurar més ràpid)
+FREQ_MAX_S = 60.0          # Màxim 60 s
+LIMIT_DEFECTE_C = 30.0     # Límit de temperatura per defecte (a la mitjana)
+
+VIDA_PUNT_RADAR = 9.0      # Segons que un punt del radar es queda a la pantalla
+MAX_PUNTS_RADAR = 20       # Quants punts com a màxim es veuen alhora
+LIMIT_ENLLAC_ACTIU_S = 8.0     # Sense paquets durant 8 s (n'arriba un cada ~1,3 s) amb el satèl·lit actiu = enllaç perdut
+LIMIT_ENLLAC_PAUSA_S = 20.0    # Pausat només envia el heartbeat cada 15 s: 15 s + 5 s de marge
+MAX_PUNTS_ORBITA = 120     # Només es dibuixen els últims 120 punts de l'òrbita (unes 5 voltes)
+SALT_ORBITA_S = 6.5        # Més de 6,5 s sense posició (n'arriba una cada ~2,7 s) = salt al rastre
+
+
 # --- CONNEXIÓ SÈRIE ---
-device = 'COM4'
+# Canvia el numero del COM al que et surti al arduino
+device = 'COM7'
 try:
-    ser = serial.Serial(device, baudrate=9600)
+    ser = serial.Serial(device, baudrate=9600, timeout=1)
 except Exception as e:
     print(f"[SYS] Port {device} no disponible ({e}). Mode interfície actiu.")
     ser = None
 
-datos_grafica = queue.Queue()
+datos_grafica = queue.Queue()   # Serveix perquè el fil de recepció i la gràfica treballin conjuntament
 
 simulando_error = False
-errores_descartados = 0
-LOG_FILE = "registro_eventos.txt"
+errores_descartados = 0         # Els errors del checksum
+LOG_FILE = "registro_eventos.txt"   # Fitxer on es guarden els esdeveniments del programa
+refrescar_eventos = False       # El fil de recepció ho posa a True i el fil principal repinta el registre
+
+# --- ESTAT DE LA TELEMETRIA ---
+freq_actual_s = FREQ_DEFECTE_S      # Interval de temperatura/humitat que s'està fent servir
+limit_actual_c = LIMIT_DEFECTE_C    # Límit de temperatura que s'està fent servir
+thread_activo = False               # Evita crear dos fils de recepció si es prem INICIAR dues vegades
+telemetria_iniciada = False
+en_pausa = False
+ultimo_paquete = None               # time.time() de l'últim paquet del satèl·lit
+t_inicio_enlace = 0.0
+enlace_perdido = False
 
 # --- VARIABLES I CONSTANTS DE L'ÒRBITA ---
-R_EARTH = 6371000
-regex_orbita = re.compile(r"Position: \(X: ([\d\.-]+) m, Y: ([\d\.-]+) m, Z: ([\d\.-]+) m\)")
+R_EARTH = 6371000          # Radi de la Terra en metres
+G_GRAV = 6.67430e-11       # Constant gravitacional
+M_EARTH = 5.97219e24       # Massa de la Terra
 
-orbita_x = []
-orbita_y = []
-orbita_z = 0.0
+orbita_x = deque(maxlen=MAX_PUNTS_ORBITA)
+orbita_y = deque(maxlen=MAX_PUNTS_ORBITA)
+orbita_z = deque(maxlen=MAX_PUNTS_ORBITA)
 
 ventana_orbita = None
 canvas_orbita = None
 ax_orbita = None
 plot_orbita = None
-scatter_ultimo = None
-corte_tierra = None
+last_point_plot = None
+info_orbita = None
+lim_orbita = 7e6
+ultima_orbita = 0.0         # time.time() de l'última posició rebuda
 
 
 def enviar_serie(comando):
     if ser is not None and ser.is_open:
-        ser.write(comando.encode('utf-8'))
+        try:
+            ser.write(comando.encode('utf-8'))
+        except serial.SerialException as e:
+            print(f"[SYS] Error enviant '{comando.strip()}': {e}")
     else:
         print(f"[TX] {comando.strip()}")
 
 
 def registrar_evento(tipo, descripcion):
+    global refrescar_eventos
     fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    linea = f"{fecha_hora} | {tipo} | {descripcion}\n"
+    linea = f"{fecha_hora} | {tipo} | {descripcion}\n"   # introdueix els tres valors separats per barres
     try:
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:   # "a" és append: afegeix al final sense esborrar
             f.write(linea)
     except Exception as e:
         print("Error desant esdeveniment:", e)
-    try:
-        window.after(0, actualizar_vista_eventos)
-    except Exception:
-        pass
+    # No toquem Tkinter des del fil de recepció: només aixequem una bandera
+    # i el bucle principal (actualizar_grafica) repinta el registre
+    refrescar_eventos = True
 
 
 def guardar_observacion():
@@ -105,7 +138,6 @@ def actualizar_vista_eventos(*args):
                 partes = linea.strip().split(" | ", 2)
                 if len(partes) == 3:
                     fecha_h, tipo, desc = partes
-                    # Compatibilitat amb logs antics en castellà i nous en català
                     tipo_norm = "Observacio" if tipo in ("Observacion", "Observacio") else tipo
                     if filtro_t != "Tots" and tipo_norm != filtro_t:
                         continue
@@ -123,9 +155,9 @@ def actualizar_vista_eventos(*args):
 
 
 def recepcion():
+    global ultimo_paquete
     if ser is None:
         return
-    i = 0
     try:
         while True:
             if ser.in_waiting > 0:
@@ -133,29 +165,21 @@ def recepcion():
                 if not line:
                     continue
 
-                match_orb = regex_orbita.search(line)
-                if match_orb:
-                    try:
-                        x = float(match_orb.group(1))
-                        y = float(match_orb.group(2))
-                        z = float(match_orb.group(3))
-                        datos_grafica.put(("orbita", x, y, z))
-                    except ValueError:
-                        pass
-                    continue
-
                 trozos = line.split(':')
 
+                # Trama 1: Temperatura i Humitat -> format "1:T:25.00:H:50.00"
                 if trozos[0] == "1" and len(trozos) >= 5:
+                    ultimo_paquete = time.time()
                     try:
                         temperatura = float(trozos[2])
                         humedad = float(trozos[4])
-                        datos_grafica.put(("datos", i, temperatura, humedad))
-                        i += 1
+                        datos_grafica.put(("datos", temperatura, humedad))
                     except ValueError:
                         pass
 
+                # Trama 2: Radar Ultrasons -> format "2:angulo:distancia"
                 elif trozos[0] == "2" and len(trozos) >= 3:
+                    ultimo_paquete = time.time()
                     try:
                         angulo = float(trozos[1])
                         distancia = float(trozos[2])
@@ -163,18 +187,29 @@ def recepcion():
                     except ValueError:
                         pass
 
+                # Trama 3: Heartbeat (latido) -> format "3:"
+                elif trozos[0] == "3":
+                    ultimo_paquete = time.time()
+
+                # Trama 4: Mitjana -> format "4:Media:24.50"
                 elif trozos[0] == "4" and len(trozos) >= 3:
+                    ultimo_paquete = time.time()
                     try:
                         media = float(trozos[2])
-                        datos_grafica.put(("media", max(0, i - 1), media))
+                        datos_grafica.put(("media", media))
                     except ValueError:
                         pass
 
+                # Trama 5: Error de checksum -> "5:ErrorChecksum:AA-40-00-A1-E9" (la trama corrupta en hexadecimal)
                 elif trozos[0] == "5":
+                    ultimo_paquete = time.time()   # Encara que sigui corrupta, vol dir que el satèl·lit ha parlat
                     datos_grafica.put(("error",))
-                    registrar_evento("Alarma", f"ERROR CHECKSUM // {line}")
+                    trama = trozos[2] if len(trozos) >= 3 else "?"
+                    registrar_evento("Alarma", f"ERROR CHECKSUM // trama corrupta descartada [{trama}]")
 
+                # Trama 6: Posició orbital -> format "6:X:Y:Z"
                 elif trozos[0] == "6" and len(trozos) >= 4:
+                    ultimo_paquete = time.time()   # L'òrbita la calcula i l'envia el satèl·lit
                     try:
                         x = float(trozos[1])
                         y = float(trozos[2])
@@ -183,31 +218,46 @@ def recepcion():
                     except ValueError:
                         pass
 
+                # Alarma de temperatura excesiva desde Arduino/Satélite
                 elif line in ("Límite temperatura", "Limit temperatura"):
+                    ultimo_paquete = time.time()
                     registrar_evento("Alarma", "CRÍTIC // LÍMIT DE TEMPERATURA SUPERAT")
 
-    except KeyboardInterrupt:
-        print("Sortint...")
-    finally:
-        if ser and ser.is_open:
-            ser.close()
+            else:
+                time.sleep(0.005)   # Descansem 5 ms perquè el fil no consumeixi tota la CPU esperant dades
+
+    except Exception as e:
+        print("Fil de recepció aturat:", e)
 
 
 def Iniciar():
-    lbl_conexion.config(text="[ ENLLAÇ: ACTIU ]", fg=HUD_CYAN)
-    threadRecepcion = threading.Thread(target=recepcion, daemon=True)
-    threadRecepcion.start()
+    global thread_activo, telemetria_iniciada, en_pausa, ultimo_paquete, t_inicio_enlace, enlace_perdido
+    telemetria_iniciada = True
+    en_pausa = False
+    ultimo_paquete = None
+    enlace_perdido = False
+    t_inicio_enlace = time.time()
+
+    if ser is not None and ser.is_open:
+        ser.reset_input_buffer()   # Descartem el que s'hagi acumulat abans de prémer INICIAR
+
+    if not thread_activo:
+        thread_activo = True
+        threading.Thread(target=recepcion, daemon=True).start()
 
 
 def Parar():
+    global en_pausa
+    en_pausa = True
     enviar_serie("Parar\n")
-    lbl_conexion.config(text="[ ENLLAÇ: PAUSAT ]", fg=HUD_RED)
     registrar_evento("Comando", "TX >> ATURAR TELEMETRIA")
 
 
 def Reanudar():
+    global en_pausa, t_inicio_enlace
+    en_pausa = False
+    t_inicio_enlace = time.time()   # El silenci de la pausa no compta com a enllaç perdut
     enviar_serie("Reanudar\n")
-    lbl_conexion.config(text="[ ENLLAÇ: ACTIU ]", fg=HUD_CYAN)
     registrar_evento("Comando", "TX >> REPRENDRE TELEMETRIA")
 
 
@@ -236,29 +286,36 @@ def AlternarError():
 
 
 def EnviarLimite():
+    global limit_actual_c
     try:
         limite = float(limiteTemperatura.get())
-        if not math.isfinite(limite):
-            estadoLimite.config(text="ERR // VALOR NO VÀLID", fg=HUD_RED)
+        if not math.isfinite(limite) or limite < 0 or limite > 100:
+            estadoLimite.config(text="ERR // ENTRE 0 I 100 °C", fg=HUD_RED)
             return
 
         enviar_serie(f"LimiteTemperatura:{limite}\n")
-        estadoLimite.config(text=f"OK // LLINDAR: {limite} °C", fg=HUD_CYAN)
+        limit_actual_c = limite
+        estadoLimite.config(text=f"ACTUAL // {limite:.1f} °C", fg=HUD_CYAN)
         registrar_evento("Comando", f"SET >> LÍMIT TEMPERATURA: {limite} °C")
     except ValueError:
         estadoLimite.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
 
 
 def EnviarFrecuencia():
+    global freq_actual_s
     try:
         segons = float(frecuenciaDatos.get())
-        if not math.isfinite(segons) or segons < 1:
-            estadoFrecuencia.config(text="ERR // MÍNIM 1.0 S", fg=HUD_RED)
+        if not math.isfinite(segons) or segons < FREQ_MIN_S:
+            estadoFrecuencia.config(text=f"ERR // MÍNIM {FREQ_MIN_S:.1f} S", fg=HUD_RED)
+            return
+        if segons > FREQ_MAX_S:
+            estadoFrecuencia.config(text=f"ERR // MÀXIM {FREQ_MAX_S:.0f} S", fg=HUD_RED)
             return
 
         milisegons = int(segons * 1000)
         enviar_serie(f"Frecuencia:{milisegons}\n")
-        estadoFrecuencia.config(text=f"OK // INTERVAL: {segons} S", fg=HUD_CYAN)
+        freq_actual_s = segons
+        estadoFrecuencia.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S", fg=HUD_CYAN)
         registrar_evento("Comando", f"SET >> FREQÜÈNCIA MOSTRATGE: {segons} s")
     except ValueError:
         estadoFrecuencia.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
@@ -270,31 +327,30 @@ def ActivarRastreo():
     registrar_evento("Comando", "RADAR >> MODE ESCOMBRATGE CONTINU")
 
 
-def EnviarAngulo():
-    try:
-        ang = float(anguloRadarVar.get())
-        if not math.isfinite(ang) or ang < 0 or ang > 180:
-            estadoRadar.config(text="ERR // RANG 0° - 180°", fg=HUD_RED)
-            return
-
-        enviar_serie(f"Angulo:{ang}\n")
-        estadoRadar.config(text=f"ESTAT // FIXAT A {ang}°", fg=HUD_RED)
-        registrar_evento("Comando", f"RADAR >> AZIMUT FIX: {ang}°")
-    except ValueError:
-        estadoRadar.config(text="ERR // ANGLE NO VÀLID", fg=HUD_RED)
+def ActivarJoystick():
+    enviar_serie("ModoJoystick\n")
+    estadoRadar.config(text="ESTAT // JOYSTICK (CLIC = 90°)", fg=HUD_RED)
+    registrar_evento("Comando", "RADAR >> MODE CONTROL JOYSTICK")
 
 
-# --- FINESTRA EMERGENT D'ÒRBITA (HUD STYLE) ---
+def cerrar_programa():
+    if ser is not None and ser.is_open:
+        ser.close()
+    window.destroy()
+
+
+# --- FINESTRA EMERGENT D'ÒRBITA 3D (HUD STYLE) ---
 def abrir_ventana_orbita():
-    global ventana_orbita, canvas_orbita, ax_orbita, plot_orbita, scatter_ultimo, corte_tierra
+    global ventana_orbita, canvas_orbita, ax_orbita, plot_orbita, last_point_plot, lim_orbita, info_orbita
 
+    # Si ja està oberta, la portem al davant
     if ventana_orbita is not None and ventana_orbita.winfo_exists():
         ventana_orbita.lift()
         return
 
     ventana_orbita = Toplevel(window)
-    ventana_orbita.title("SEGUIMENT ORBITAL // VISTA POL NORD")
-    ventana_orbita.geometry("740x700")
+    ventana_orbita.title("SEGUIMENT ORBITAL // VISTA 3D")
+    ventana_orbita.geometry("780x760")
     ventana_orbita.configure(bg=BG_MAIN)
 
     def cerrar_orbita():
@@ -306,62 +362,105 @@ def abrir_ventana_orbita():
 
     Frame(ventana_orbita, bg=HUD_RED, height=2).pack(fill=X)
 
-    fig_orb = Figure(figsize=(6.5, 6.2), dpi=100, facecolor=BG_PANEL)
-    ax_orbita = fig_orb.add_subplot(111)
+    info_orbita = Label(
+        ventana_orbita, text="ALT: -- km    LAT: --°    VEL: -- km/s",
+        bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 11, "bold"), pady=6
+    )
+    info_orbita.pack(side=BOTTOM, fill=X)
+
+    fig_orb = Figure(figsize=(6.8, 6.4), dpi=100, facecolor=BG_PANEL)
+    ax_orbita = fig_orb.add_subplot(111, projection='3d')
     ax_orbita.set_facecolor(BG_MAIN)
 
-    plot_orbita, = ax_orbita.plot([], [], color=HUD_CYAN, marker='o', label='TRAJECTÒRIA', markersize=2.5, linewidth=1.3)
-    scatter_ultimo = ax_orbita.scatter([], [], color=HUD_RED, s=75, label='POSICIÓ ACTUAL', zorder=5)
-
-    superficie_tierra = Circle((0, 0), R_EARTH, color=HUD_CYAN, fill=True, alpha=0.06)
-    borde_tierra = Circle((0, 0), R_EARTH, color=HUD_CYAN, fill=False, linewidth=1.4, label='SUPERFÍCIE TERRA')
-    ax_orbita.add_patch(superficie_tierra)
-    ax_orbita.add_patch(borde_tierra)
-
-    radio_corte = (R_EARTH**2 - orbita_z**2)**0.5 if abs(orbita_z) <= R_EARTH else 0
-    corte_tierra = Circle((0, 0), radio_corte, color=HUD_RED, fill=False, linestyle='--', linewidth=1.1, label='PLA DE TALL Z')
-    ax_orbita.add_patch(corte_tierra)
-
-    ax_orbita.set_xlim(-7e6, 7e6)
-    ax_orbita.set_ylim(-7e6, 7e6)
-    ax_orbita.set_aspect('equal', 'box')
-    ax_orbita.set_xlabel('EIX X [m]', color=FG_MUTED, fontsize=9, fontfamily=FONT_HUD)
-    ax_orbita.set_ylabel('EIX Y [m]', color=FG_MUTED, fontsize=9, fontfamily=FONT_HUD)
-    ax_orbita.set_title('TELEMETRIA ORBITAL // PROJECCIÓ POL NORD', color=FG_PRIMARY, fontsize=11, fontweight='bold', fontfamily=FONT_HUD, pad=12)
+    # Estil HUD per als panells i eixos 3D
+    for eje in (ax_orbita.xaxis, ax_orbita.yaxis, ax_orbita.zaxis):
+        eje.set_pane_color((0.027, 0.035, 0.055, 1.0))  # Color BG_MAIN en RGBA
+        eje.pane.set_edgecolor(BORDER_DIM)
+        eje.line.set_color(FG_MUTED)
+        eje.label.set_color(FG_MUTED)
     ax_orbita.tick_params(colors=FG_MUTED, labelsize=8)
-    for spine in ax_orbita.spines.values():
-        spine.set_color(BORDER_DIM)
-    ax_orbita.grid(True, color=BORDER_DIM, linestyle=':', alpha=0.8)
-    ax_orbita.legend(loc='upper right', facecolor=BG_PANEL, edgecolor=BORDER_DIM, labelcolor=FG_PRIMARY, fontsize=8)
+
+    # Esfera de la Terra: superfície tènue + malla (wireframe)
+    u = np.linspace(0, 2 * np.pi, 36)
+    v = np.linspace(0, np.pi, 18)
+    xe = R_EARTH * np.outer(np.cos(u), np.sin(v))
+    ye = R_EARTH * np.outer(np.sin(u), np.sin(v))
+    ze = R_EARTH * np.outer(np.ones_like(u), np.cos(v))
+    ax_orbita.plot_surface(xe, ye, ze, color=HUD_CYAN, alpha=0.07, linewidth=0, antialiased=False)
+    ax_orbita.plot_wireframe(xe, ye, ze, color=HUD_CYAN, alpha=0.22, linewidth=0.5)
+
+    # Equador ressaltat
+    theta = np.linspace(0, 2 * np.pi, 200)
+    ax_orbita.plot(
+        R_EARTH * np.cos(theta), R_EARTH * np.sin(theta), np.zeros_like(theta),
+        color=HUD_RED, linewidth=1.2, alpha=0.8, label='EQUADOR'
+    )
+
+    # Línies de trajectòria i posició actual
+    plot_orbita, = ax_orbita.plot(
+        [], [], [], '-', color=HUD_CYAN, linewidth=1.4,
+        marker='o', markersize=2.5, label='TRAJECTÒRIA'
+    )
+    last_point_plot, = ax_orbita.plot(
+        [], [], [], 'o', color=HUD_RED, markersize=8, label='POSICIÓ ACTUAL'
+    )
+
+    lim_orbita = 7e6
+    ax_orbita.set_xlim(-lim_orbita, lim_orbita)
+    ax_orbita.set_ylim(-lim_orbita, lim_orbita)
+    ax_orbita.set_zlim(-lim_orbita, lim_orbita)
+    ax_orbita.set_box_aspect((1, 1, 1))
+    ax_orbita.view_init(elev=22, azim=-60)
+
+    ax_orbita.set_xlabel('EIX X [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_ylabel('EIX Y [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_zlabel('EIX Z [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_title(
+        'TELEMETRIA ORBITAL // PROJECCIÓ 3D',
+        color=FG_PRIMARY, fontsize=11, fontweight='bold', fontfamily=FONT_HUD, pad=12
+    )
+    ax_orbita.legend(
+        loc='upper right', facecolor=BG_PANEL, edgecolor=BORDER_DIM,
+        labelcolor=FG_PRIMARY, fontsize=8
+    )
 
     canvas_orbita = FigureCanvasTkAgg(fig_orb, master=ventana_orbita)
     canvas_orbita.draw()
-    canvas_orbita.get_tk_widget().pack(fill=BOTH, expand=True, padx=10, pady=10)
+    canvas_orbita.get_tk_widget().pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
 
+    # Activa la rotació interactiva amb el ratolí dins de Tkinter
+    # (cal tornar-la a connectar perquè el canvas de Tk s'ha creat DESPRÉS dels eixos)
+    ax_orbita.mouse_init()
+
+    # Dibuixem les dades acumulades fins ara
     refrescar_grafica_orbita()
 
 
 def refrescar_grafica_orbita():
-    global corte_tierra
+    global lim_orbita
     if ventana_orbita is None or not ventana_orbita.winfo_exists():
         return
 
-    if orbita_x and orbita_y:
-        plot_orbita.set_data(orbita_x, orbita_y)
-        scatter_ultimo.set_offsets([[orbita_x[-1], orbita_y[-1]]])
+    if orbita_x:
+        xs, ys, zs = list(orbita_x), list(orbita_y), list(orbita_z)
+        plot_orbita.set_data_3d(np.array(xs), np.array(ys), np.array(zs))   # Arrays: amb llistes, els forats (NaN) donen error
+        last_point_plot.set_data_3d(np.array([xs[-1]]), np.array([ys[-1]]), np.array([zs[-1]]))
 
-        if corte_tierra is not None:
-            corte_tierra.remove()
-        radio_corte = (R_EARTH**2 - orbita_z**2)**0.5 if abs(orbita_z) <= R_EARTH else 0
-        corte_tierra = Circle((0, 0), radio_corte, color=HUD_RED, fill=False, linestyle='--', linewidth=1.1)
-        ax_orbita.add_patch(corte_tierra)
+        # Ajustem els límits si el satèl·lit surt de rang
+        max_abs = max(abs(xs[-1]), abs(ys[-1]), abs(zs[-1]))
+        if max_abs > lim_orbita:
+            lim_orbita = max_abs * 1.1
+            ax_orbita.set_xlim(-lim_orbita, lim_orbita)
+            ax_orbita.set_ylim(-lim_orbita, lim_orbita)
+            ax_orbita.set_zlim(-lim_orbita, lim_orbita)
 
-        max_coord = max(max(abs(x) for x in orbita_x), max(abs(y) for y in orbita_y))
-        xlim = ax_orbita.get_xlim()
-        if max_coord > abs(xlim[1]):
-            nuevo_lim = max_coord * 1.1
-            ax_orbita.set_xlim(-nuevo_lim, nuevo_lim)
-            ax_orbita.set_ylim(-nuevo_lim, nuevo_lim)
+        # Dades de vol calculades a partir de la posició (x, y, z)
+        dist = math.sqrt(xs[-1] ** 2 + ys[-1] ** 2 + zs[-1] ** 2)
+        if dist > 0:
+            altitud_km = (dist - R_EARTH) / 1000.0
+            latitud = math.degrees(math.asin(max(-1.0, min(1.0, zs[-1] / dist))))
+            velocitat_kms = math.sqrt(G_GRAV * M_EARTH / dist) / 1000.0
+            info_orbita.config(text=f"ALT: {altitud_km:7.1f} km    LAT: {latitud:+6.1f}°    VEL: {velocitat_kms:5.2f} km/s")
 
     canvas_orbita.draw_idle()
 
@@ -392,6 +491,7 @@ def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
         cursor="hand2",
         command=command
     )
+    # Al passar el ratolí per sobre el botó canvia de color
     btn.bind("<Enter>", lambda e: btn.config(bg=hover_bg, fg=hover_fg, highlightbackground=hover_fg))
     btn.bind("<Leave>", lambda e: btn.config(bg=BG_INPUT, fg=base_fg, highlightbackground=BORDER_GLOW))
     return btn
@@ -437,6 +537,7 @@ window.update_idletasks()
 window.attributes("-fullscreen", True)
 window.bind("<Escape>", lambda e: window.attributes("-fullscreen", False))
 window.bind("<F11>", lambda e: window.attributes("-fullscreen", not window.attributes("-fullscreen")))
+window.protocol("WM_DELETE_WINDOW", cerrar_programa)
 
 window.rowconfigure(0, weight=0)
 window.rowconfigure(1, weight=0)
@@ -477,7 +578,7 @@ lbl_conexion.pack(side=RIGHT, padx=(15, 0))
 
 Label(
     top_bar_inner,
-    text="SYS.VER 2.6  |  [ESC] FINESTRA",
+    text="SYS.VER 4.0  |  [ESC] FINESTRA",
     bg=BG_PANEL,
     fg=FG_MUTED,
     font=(FONT_HUD, 9)
@@ -531,12 +632,10 @@ figura = Figure(figsize=(5.5, 4), dpi=100, facecolor=BG_PANEL)
 eje_unico = figura.add_subplot(111)
 eje_unico.set_facecolor(BG_MAIN)
 
-eje_unico.set_xlabel("MOSTRES / TEMPS [s]", color=FG_MUTED, fontsize=8, fontfamily=FONT_HUD)
+eje_unico.set_xlabel("TEMPS DE MOSTREIG [s]", color=FG_MUTED, fontsize=8, fontfamily=FONT_HUD)
 eje_unico.set_ylabel("MAGNITUD [°C / %]", color=FG_MUTED, fontsize=8, fontfamily=FONT_HUD)
 eje_unico.set_xlim(0, 100)
 eje_unico.set_ylim(0, 100)
-eje_unico.set_xticks(range(0, 101, 20))
-eje_unico.set_yticks(range(0, 101, 20))
 eje_unico.tick_params(colors=FG_MUTED, labelsize=8)
 
 for spine in eje_unico.spines.values():
@@ -568,7 +667,7 @@ Label(panel_controles, text="LLINDAR TEMPERATURA [°C]:", bg=BG_PANEL, fg=FG_MUT
 frame_lim = Frame(panel_controles, bg=BG_PANEL)
 frame_lim.pack(fill=X, pady=2)
 
-limiteTemperatura = StringVar()
+limiteTemperatura = StringVar(value=str(LIMIT_DEFECTE_C))   # El camp ja surt amb el valor per defecte
 Entry(
     frame_lim, textvariable=limiteTemperatura, bg=BG_INPUT, fg=HUD_CYAN,
     insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
@@ -576,14 +675,15 @@ Entry(
 ).pack(side=LEFT, fill=Y, padx=(0, 5), ipady=3)
 crear_boton_hud(frame_lim, "ENVIAR", EnviarLimite, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=2)
 
-estadoLimite = Label(panel_controles, text="ESTAT // NOMINAL", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
+# En lloc d'"estat nominal" mostrem el valor real que s'està fent servir
+estadoLimite = Label(panel_controles, text=f"ACTUAL // {LIMIT_DEFECTE_C:.1f} °C", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
 estadoLimite.pack(anchor="w", pady=(1, 3))
 
 Label(panel_controles, text="FREQÜÈNCIA ENVIAMENT [S]:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8, "bold")).pack(anchor="w", pady=(2, 2))
 frame_freq = Frame(panel_controles, bg=BG_PANEL)
 frame_freq.pack(fill=X, pady=2)
 
-frecuenciaDatos = StringVar()
+frecuenciaDatos = StringVar(value=str(FREQ_DEFECTE_S))
 Entry(
     frame_freq, textvariable=frecuenciaDatos, bg=BG_INPUT, fg=HUD_CYAN,
     insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
@@ -591,27 +691,22 @@ Entry(
 ).pack(side=LEFT, fill=Y, padx=(0, 5), ipady=3)
 crear_boton_hud(frame_freq, "ENVIAR", EnviarFrecuencia, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=2)
 
-estadoFrecuencia = Label(panel_controles, text="ESTAT // PER DEFECTE", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
+# Mostra els segons reals i el mínim permès
+estadoFrecuencia = Label(
+    panel_controles,
+    text=f"ACTUAL // {FREQ_DEFECTE_S:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S",
+    bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8)
+)
 estadoFrecuencia.pack(anchor="w", pady=(1, 3))
 
 Frame(panel_controles, bg=BORDER_DIM, height=1).pack(fill=X, pady=5)
 
 crear_boton_hud(panel_controles, "RADAR: ESCOMBRATGE AUTO", ActivarRastreo, accent="cyan", font_size=9).pack(fill=X, pady=(2, 5), ipady=4)
-
-frame_angulo = Frame(panel_controles, bg=BG_PANEL)
-frame_angulo.pack(fill=X, pady=2)
-
-Label(frame_angulo, text="AZIMUT [0-180°]:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8)).pack(side=LEFT)
-anguloRadarVar = StringVar()
-Entry(
-    frame_angulo, textvariable=anguloRadarVar, bg=BG_INPUT, fg=HUD_CYAN,
-    insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
-    font=(FONT_HUD, 10, "bold"), width=5, justify=CENTER
-).pack(side=LEFT, padx=5, ipady=3)
-crear_boton_hud(frame_angulo, "FIXAR", EnviarAngulo, accent="red", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=2)
+crear_boton_hud(panel_controles, "RADAR: CONTROL JOYSTICK", ActivarJoystick, accent="red", font_size=9).pack(fill=X, pady=(0, 4), ipady=4)
 
 estadoRadar = Label(panel_controles, text="ESTAT // ESCOMBRATGE CONTINU", bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 8))
 estadoRadar.pack(anchor="w", pady=(3, 6))
+
 
 orbitaButton = crear_boton_hud(panel_controles, "◈  VEURE ÒRBITA SATÈL·LIT", abrir_ventana_orbita, accent="red", font_size=9)
 orbitaButton.pack(fill=X, side=BOTTOM, pady=(6, 0), ipady=6)
@@ -620,6 +715,13 @@ orbitaButton.pack(fill=X, side=BOTTOM, pady=(6, 0), ipady=6)
 # --- 3. PANELL DRET: ESCÀNER D'ULTRASONS (AUTOAJUSTABLE SENSE TALLS) ---
 outer_radar, panel_radar = crear_modulo_hud(window, "MOD-03", "RADAR ULTRASONS // ABÀST 50 CM", linea_roja=True)
 outer_radar.grid(row=2, column=3, padx=(5, 10), pady=5, sticky="nsew")
+
+# Lectura en directe de l'última trama de radar: serveix per saber si arriben dades
+radarInfo = Label(
+    panel_radar, text="ANGLE: ---°    DIST: -- cm    (SENSE DADES)",
+    bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9, "bold")
+)
+radarInfo.pack(side=BOTTOM, fill=X, pady=(4, 0))
 
 canvas_radar = Canvas(panel_radar, bg=BG_MAIN, highlightthickness=0)
 canvas_radar.pack(expand=True, fill=BOTH)
@@ -630,6 +732,43 @@ distancia_max = 50
 ultimo_angulo_radar = 0.0
 puntos_detectados = []  # Llista de tuples (angulo, distancia, timestamp)
 linea_servo = None
+ultimo_redibujo_blips = 0.0
+
+
+def color_blip(edad):
+    # Barregem el vermell HUD amb el fons del radar: com més vell és el punt, més s'esvaeix
+    f = max(0.0, 1.0 - edad / VIDA_PUNT_RADAR)    # 1 = punt nou, 0 = a punt de desaparèixer
+    r = int(11 + (255 - 11) * f)
+    g = int(16 + (59 - 16) * f)
+    b = int(27 + (78 - 27) * f)
+    return f"#{r:02x}{g:02x}{b:02x}", f
+
+
+def redibujar_blips():
+    # Esborra i torna a dibuixar tots els punts amb el seu color segons l'edat
+    global ultimo_redibujo_blips
+    ultimo_redibujo_blips = time.time()
+    canvas_radar.delete("blip")
+
+    cx = radar_geom["cx"]
+    cy = radar_geom["cy"]
+    radio_max = radar_geom["radio_max"]
+    ahora = time.time()
+
+    for ang_p, dist_p, ts_p in puntos_detectados:
+        color, f = color_blip(ahora - ts_p)
+        r_p = dist_p * radio_max / distancia_max
+        rad_p = math.radians(ang_p)
+        x_obj = cx + r_p * math.cos(rad_p)
+        y_obj = cy - r_p * math.sin(rad_p)
+        radi = 4 + 3 * f     # Els punts nous són més grans
+        canvas_radar.create_oval(
+            x_obj - radi, y_obj - radi, x_obj + radi, y_obj + radi,
+            fill=color, outline=FG_PRIMARY if f > 0.6 else color, width=1, tags="blip"
+        )
+
+    if linea_servo is not None:
+        canvas_radar.tag_raise(linea_servo)
 
 
 def dibujar_radar_completo(event=None):
@@ -662,7 +801,7 @@ def dibujar_radar_completo(event=None):
         cx - radio_max, cy - radio_max,
         cx + radio_max, cy + radio_max,
         start=0, extent=180,
-        fill="#0B101B", outline=""
+        fill=BG_RADAR, outline=""
     )
 
     # Arcs concèntrics de distància (10, 20, 30, 40, 50 cm)
@@ -705,20 +844,6 @@ def dibujar_radar_completo(event=None):
     canvas_radar.create_line(12, 12, 12, 30, fill=HUD_RED, width=2)
     canvas_radar.create_text(38, 19, text="ESCÀNER ACTIU [CM]", anchor="w", font=(FONT_HUD, 8), fill=FG_MUTED)
 
-    # Redibuixar punts actius amb la nova escala
-    ahora = time.time()
-    for ang_p, dist_p, ts_p in puntos_detectados:
-        if ahora - ts_p < 9.0:
-            r_p = dist_p * radio_max / distancia_max
-            rad_p = math.radians(ang_p)
-            x_obj = cx + r_p * math.cos(rad_p)
-            y_obj = cy - r_p * math.sin(rad_p)
-            canvas_radar.create_oval(
-                x_obj - 5, y_obj - 5,
-                x_obj + 5, y_obj + 5,
-                fill=HUD_RED, outline=FG_PRIMARY, width=1, tags="blip"
-            )
-
     # Línia del servo en l'últim angle conegut
     rad_s = math.radians(ultimo_angulo_radar)
     x_servo = cx + radio_max * math.cos(rad_s)
@@ -727,6 +852,9 @@ def dibujar_radar_completo(event=None):
 
     # Emissor central
     canvas_radar.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill=HUD_RED, outline="")
+
+    # Redibuixar punts actius amb la nova escala
+    redibujar_blips()
 
 
 canvas_radar.bind("<Configure>", dibujar_radar_completo)
@@ -747,26 +875,21 @@ def actualizar_radar(angulo, distancia):
     if linea_servo is not None:
         canvas_radar.coords(linea_servo, cx, cy, x_servo, y_servo)
 
+    # Lectura en directe sota el radar
+    if distancia <= 0:
+        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: -- cm    (SENSE ECO)", fg=FG_MUTED)
+    elif distancia > distancia_max:
+        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: {distancia:4.1f} cm    (FORA D'ABAST)", fg=FG_MUTED)
+    else:
+        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: {distancia:4.1f} cm    (OBJECTE)", fg=HUD_RED)
+
+    # Només es dibuixa un punt si l'objecte és dins l'abast (entre 0 i 50 cm)
     if 0 < distancia <= distancia_max:
         puntos_detectados.append((angulo, distancia, time.time()))
-        if len(puntos_detectados) > 6:
+        if len(puntos_detectados) > MAX_PUNTS_RADAR:
             puntos_detectados.pop(0)
 
-        # Redibuixem només els punts
-        canvas_radar.delete("blip")
-        for ang_p, dist_p, _ in puntos_detectados:
-            r_p = dist_p * radio_max / distancia_max
-            rad_p = math.radians(ang_p)
-            x_obj = cx + r_p * math.cos(rad_p)
-            y_obj = cy - r_p * math.sin(rad_p)
-            canvas_radar.create_oval(
-                x_obj - 5, y_obj - 5,
-                x_obj + 5, y_obj + 5,
-                fill=HUD_RED, outline=FG_PRIMARY, width=1, tags="blip"
-            )
-
-    if linea_servo is not None:
-        canvas_radar.tag_raise(linea_servo)
+    redibujar_blips()
 
 
 # --- 4. PANELL INFERIOR: REGISTRE D'ESDEVENIMENTS ---
@@ -826,16 +949,48 @@ txt_eventos.tag_config("desc", foreground="#CBD5E1")
 actualizar_vista_eventos()
 
 
+# --- ESTAT DE L'ENLLAÇ (es calcula amb l'hora de l'últim paquet rebut) ---
+def actualizar_estado_enlace():
+    global enlace_perdido
+
+    if ser is None:
+        lbl_conexion.config(text="[ ENLLAÇ: SENSE PORT SÈRIE ]", fg=HUD_RED)
+        return
+    if not telemetria_iniciada:
+        lbl_conexion.config(text="[ ENLLAÇ: EN ESPERA ]", fg=FG_MUTED)
+        return
+
+    limite = LIMIT_ENLLAC_PAUSA_S if en_pausa else LIMIT_ENLLAC_ACTIU_S
+    ahora = time.time()
+    # Comptem des de l'últim paquet, o des que s'ha premut INICIAR o REPRENDRE si és més recent
+    edad = ahora - max(ultimo_paquete or 0, t_inicio_enlace)
+
+    if edad > limite:
+        lbl_conexion.config(text="[ ENLLAÇ: PERDUT ]", fg=HUD_RED)
+        if not enlace_perdido:
+            enlace_perdido = True
+            registrar_evento("Alarma", f"ENLLAÇ PERDUT // {edad:.0f} s sense rebre res del satèl·lit")
+    elif ultimo_paquete is None:
+        lbl_conexion.config(text="[ ENLLAÇ: CERCANT SENYAL... ]", fg=FG_MUTED)
+    else:
+        estat = "PAUSAT" if en_pausa else "ACTIU"
+        lbl_conexion.config(text=f"[ ENLLAÇ: {estat} · fa {edad:.1f} s ]", fg=HUD_RED if en_pausa else HUD_CYAN)
+        if enlace_perdido:
+            enlace_perdido = False
+            registrar_evento("Alarma", "ENLLAÇ RECUPERAT // torna a arribar informació")
+
+
 # --- BUCLE D'ACTUALITZACIÓ ---
 eje_x = []
 temperaturas = []
 humedades = []
 eje_x_media = []
 medias = []
+ultimo_refresco_enlace = 0.0
 
 
 def actualizar_grafica():
-    global errores_descartados, orbita_z
+    global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_orbita
     actualizado_dht = False
     actualizado_orbita = False
 
@@ -843,23 +998,33 @@ def actualizar_grafica():
         dato = datos_grafica.get()
 
         if dato[0] == "datos":
-            eje_x.append(dato[1])
-            temperaturas.append(dato[2])
-            humedades.append(dato[3])
+            # L'eix X són els segons de mostreig: cada mostra suma l'interval actual.
+            # Si es pausa i es reprèn, la gràfica continua just on s'havia quedat.
+            x_nou = eje_x[-1] + freq_actual_s if eje_x else 0.0
+            eje_x.append(x_nou)
+            temperaturas.append(dato[1])
+            humedades.append(dato[2])
             actualizado_dht = True
 
         elif dato[0] == "media":
-            eje_x_media.append(dato[1])
-            medias.append(dato[2])
+            # La mitjana es dibuixa al mateix instant que l'última mostra
+            eje_x_media.append(eje_x[-1] if eje_x else 0.0)
+            medias.append(dato[1])
             actualizado_dht = True
 
         elif dato[0] == "radar":
             actualizar_radar(dato[1], dato[2])
 
         elif dato[0] == "orbita":
+            # Si fa estona que no arriba cap posició (pausa o enllaç perdut), el satèl·lit ha seguit
+            # orbitant: deixem un forat (NaN) perquè el rastre salti i no travessi la Terra en línia recta
+            if orbita_x and time.time() - ultima_orbita > SALT_ORBITA_S:
+                for eje in (orbita_x, orbita_y, orbita_z):
+                    eje.append(math.nan)
+            ultima_orbita = time.time()
             orbita_x.append(dato[1])
             orbita_y.append(dato[2])
-            orbita_z = dato[3]
+            orbita_z.append(dato[3])
             actualizado_orbita = True
 
         elif dato[0] == "error":
@@ -870,40 +1035,31 @@ def actualizar_grafica():
         if eje_x:
             linea_temperatura.set_data(eje_x, temperaturas)
             linea_humedad.set_data(eje_x, humedades)
-            eje_unico.set_xlim(0, max(100, eje_x[-1] + 1))
+            eje_unico.set_xlim(0, max(100, eje_x[-1] + 5))
 
         if eje_x_media:
             linea_media.set_data(eje_x_media, medias)
 
-        eje_unico.relim()
-        eje_unico.autoscale_view(scalex=False, scaley=True)
         canvas.draw_idle()
 
     if actualizado_orbita:
         refrescar_grafica_orbita()
 
-    # Netejar punts antics (> 9 segons)
+    if refrescar_eventos:
+        refrescar_eventos = False
+        actualizar_vista_eventos()
+
+    # Esvaïm i netegem els punts del radar (cada 100 ms)
     if puntos_detectados:
         ahora = time.time()
-        activos = [p for p in puntos_detectados if ahora - p[2] < 9.0]
-        if len(activos) != len(puntos_detectados):
-            puntos_detectados[:] = activos
-            canvas_radar.delete("blip")
-            cx = radar_geom["cx"]
-            cy = radar_geom["cy"]
-            radio_max = radar_geom["radio_max"]
-            for ang_p, dist_p, _ in puntos_detectados:
-                r_p = dist_p * radio_max / distancia_max
-                rad_p = math.radians(ang_p)
-                x_obj = cx + r_p * math.cos(rad_p)
-                y_obj = cy - r_p * math.sin(rad_p)
-                canvas_radar.create_oval(
-                    x_obj - 5, y_obj - 5,
-                    x_obj + 5, y_obj + 5,
-                    fill=HUD_RED, outline=FG_PRIMARY, width=1, tags="blip"
-                )
-            if linea_servo is not None:
-                canvas_radar.tag_raise(linea_servo)
+        puntos_detectados[:] = [p for p in puntos_detectados if ahora - p[2] < VIDA_PUNT_RADAR]
+        if ahora - ultimo_redibujo_blips >= 0.1:
+            redibujar_blips()
+
+    # Estat de l'enllaç (cada 250 ms)
+    if time.time() - ultimo_refresco_enlace >= 0.25:
+        ultimo_refresco_enlace = time.time()
+        actualizar_estado_enlace()
 
     window.after(50, actualizar_grafica)
 
