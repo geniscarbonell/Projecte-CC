@@ -1,7 +1,6 @@
 # 🛰️ Projecte sistema satèl·lit · Grup 10
 
-
-
+<img width="1800" height="1000" alt="bbc40f2d-f5c1-4e3d-9b39-28e96a3f0f7b" src="https://github.com/user-attachments/assets/f8300843-1551-4c33-907e-753aa8425772" />
 
 **✍️ Autors:** Ariadna Lidón, Hector Bolinches i Genís Carbonell
 
