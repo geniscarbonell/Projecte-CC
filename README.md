@@ -35,10 +35,23 @@
 | LEDs | Senyalització de l'estat del sistema|<img width="293" height="144" alt="0010947_diodo-led-en-5-colores-5-y-3mm-100uds_600" src="https://github.com/user-attachments/assets/1e3dab5a-3ca7-4a86-b347-fd9359e3a29d" />|
 | Buzzer | Senyalització acústica d'alarma |<img width="293" height="240" alt="618UbjGY7UL" src="https://github.com/user-attachments/assets/cf838c99-16e6-42a3-8b10-a962c568987b" />|
 
-## 📡 5. Funcionalitats implementades
-### 1.Monitoratge ambiental
-El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra
-
+## 🚨 5. Funcionalitats implementades
+### 1.Monitoratge ambiental🌍
+El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra.<br>Aquestes dades es mostren gràficament juntament amb les mitjanes i els valors màxims.
+### 2. Radar ultrasònic📡
+Mitjançant un sensor ultrasònic instal·lat sobre un servomotor, el sistema pot detectar objectes y la seva distància segons l'angle d'orientació. Aquesta funcionalitat pot ser útil per detectar possible brossa espacial que estigui amenaçant la integritat del nostre satèl·lit.<br>A més a més, es pot establir un angle fix de funcionament.
+### Comunicació i detecció d'errors⚠️
+**-Heartbeat:** Enviament de dades cada 15 segons per comprovar que la comunicació continúa activa<br>
+**-Checksum:** Verificació de la veracitat de les dades rebudes<br>
+**-Detecció d'errors:** Identificació i recompte de dades incorrectes<br>
+**-Sistema d'alarma:** Notificació dels errors
+### Control de les dades🕹️
+**Gràcies a l'interficie gràfica podem controlar i modificar les dades que rebem del satèl·lit**
+-Iniciar, parar i reprende la recepció de dades
+-Modificar el període de enviament
+-Establir un límit de temperatura
+-Seleccionar on es calculen les mitjanes
+-Establir un angle fix per al radar ultrasònic
 
 
 ## ✅ Requisits software
