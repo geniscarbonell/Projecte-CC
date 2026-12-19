@@ -30,21 +30,25 @@
 | :--- | :--- | :---: |
 | Arduino Uno | Unitat de control del satèl·lit |<img width="293" height="144" alt="2075382-501" src="https://github.com/user-attachments/assets/618b66cf-6899-406b-8cba-d98dabb01868" />|
 | Sensor DHT11 | Mesura de temperatura i humitat |<img width="293" height="144" alt="image-7-696x392" src="https://github.com/user-attachments/assets/29a9582b-3258-46fa-8110-05eb7fc46e47" />|
-| Sensor ultrasònic | Mesura de distància |
-|
-| Servomotor | Orientació del sensor ultrasònic |
-| LEDs | Senyalització de l'estat del sistema |
-| Buzzer | Senyalització acústica d'alarma |
+| Sensor ultrasònic | Mesura de distància |<img width="293" height="144" alt="Sensor ultrasónico HC-SR04 azul" src="https://github.com/user-attachments/assets/c123a711-63c6-4fa0-bcd5-6e2f57f6579a" />|
+| Servomotor | Orientació del sensor ultrasònic |<img width="293" height="200" alt="img-0085" src="https://github.com/user-attachments/assets/1ddbc09b-3b31-4d95-8a50-38711a020de8" />|
+| LEDs | Senyalització de l'estat del sistema|<img width="293" height="144" alt="0010947_diodo-led-en-5-colores-5-y-3mm-100uds_600" src="https://github.com/user-attachments/assets/1e3dab5a-3ca7-4a86-b347-fd9359e3a29d" />|
+| Buzzer | Senyalització acústica d'alarma |<img width="293" height="240" alt="618UbjGY7UL" src="https://github.com/user-attachments/assets/cf838c99-16e6-42a3-8b10-a962c568987b" />|
+
+## 📡 5. Funcionalitats implementades
+### 1.Monitoratge ambiental
+El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra
 
 
-## ✅ Requisits
 
-#### - 🤖 Arduino Uno, Buzzer, sensor DHT i LEDs
+## ✅ Requisits software
+
+#### - 🤖 Arduino IDE
 #### - 🐍Python 3.x amb les llibreries
-#### - ⚙️Servomotor y mòdul ultrasònic
 ```
   pip install pyserial matplotlib
 ```
+
 
 ## Com executar-ho
 
@@ -56,30 +60,3 @@
 ```
    estacio_Terra.py
 ```
-6. Usa els botons:<br>
-   -INICIAR <br>
-   -ATURAR <br>
-   -REPRENDRE FLUX <br>
-   -CÀLCUL ESTACIÓ TERRA <br>
-   -CÀLCUL A BORD DE SATÈL·LIT <br>
-   -CANVIAR FREQÜÈNCIA D'ENVIAMENT DE DADES <br>
-   -RADAR <br>
-   -VEURE ÒRBITA SATÈL·LIT
-
-## 📢 Estat actual
-
-- [x] Lectura de temperatura, humitat (DHT11) i distància (sensor ultrasònic amb servomotor)
-- [x] Enviament de dades i ordres per port sèrie bidireccional (Satèl·lit ↔ Estació de Terra Arduino ↔ Python)
-- [x] Gràfica en temps real (temperatura, humitat i mitjana) i radar d'ultrasons a l'estació de terra
-- [x] Botons d'iniciar, parar i reprendre la recepció
-- [x] Sistema de *Heartbeat* (batec cada 15 s) amb detecció i LED d'alarma per pèrdua de comunicació (7 s)
-- [x] Verificació d'integritat mitjançant *checksum* i botó de simulació d'errors amb comptador de trames descartades
-- [x] Posar constants als `pinMode`
-- [x] L'usuari pot escollir on es calcula la mitjana de les últimes 10 lectures (Satèl·lit o Terra) i establir un límit màxim de temperatura amb alarma sonora (*buzzer*)
-- [x] L'usuari pot canviar el període d'enviament de dades de temperatura i humitat
-- [x] Registre d'esdeveniments (`registro_eventos.txt`) amb desat d'ordres, alarmes, observacions manuals i filtres per tipus i data/hora
-- [x] Control del mode rastreig del radar (`ModoRastreo` i `Angulo:X`) tant a Python com al satèl·lit per fixar un angle estàtic
-- [x] Simulador orbital a l'estació de terra amb visualització gràfica de la posició del satèl·lit (vista des del Pol Nord)
-- [x] El codi està estructurat, indentat i amb comentaris clarificadors
-- [ ] Fer que, en reprendre la recepció, la gràfica continuï amb l'eix del temps real en lloc de comptar mostres consecutives
-- [ ] Aplicar també el canvi de freqüència d'enviament a les dades del sensor de distància
