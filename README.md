@@ -71,7 +71,7 @@ Mitjançant un sensor ultrasònic instal·lat sobre un servomotor, el sistema po
 **-Escombratge automàtic:** el radar va i ve de 0° a 180°<br>
 **-Control amb joystick:** el radar apunta cap on apunta la palanca. Si es deixa anar, es queda a l'última posició, i amb el botó torna a 90°
 ### 3. Simulador orbital🌍
-El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6° d'inclinació, amb el temps accelerat 90 vegades (una volta cada 62 segons, aproximadament). L'estació de terra la mostra en 3D amb l'altitud, la latitud i la velocitat.<br>Si s'atura la telemetria, el satèl·lit continua orbitant i, en reprendre-la, la gràfica salta a la posició real.
+El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6° d'inclinació, amb el temps accelerat 90 vegades (una volta cada 62 segons, aproximadament). L'estació de terra la mostra sobre un globus terraqüi 3D, que es pot girar amb el ratolí, amb l'altitud, la latitud i la velocitat.<br>Si s'atura la telemetria, el satèl·lit continua orbitant i, en reprendre-la, la gràfica salta a la posició real.
 ### 4. Comunicació i detecció d'errors⚠️
 **-Heartbeat:** Enviament d'un senyal cada 15 segons per comprovar que la comunicació continua activa, fins i tot en pausa<br>
 **-Checksum:** Verificació de la veracitat de les dades rebudes<br>
@@ -122,6 +122,7 @@ La descripció completa del protocol, byte a byte i amb totes les ordres, és al
 | `satelit/satelit.ino` | Codi de l'Arduino del satèl·lit |
 | `estacio_terra/estacio_terra.ino` | Codi de l'Arduino de l'estació de terra |
 | `estacio_Terra.py` | Interfície gràfica |
+| `tierra.jpg` | Imatge de la Terra per a la vista 3D ([Blue Marble](https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.png), NASA Goddard Space Flight Center, imatge de Reto Stöckli, domini públic) |
 | `Tests unitaris/` | Proves de cada component per separat |
 
 
@@ -134,7 +135,7 @@ El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-l
 #### - 🤖 Arduino IDE
 #### - 🐍Python 3.x amb les llibreries
 ```
-  pip install pyserial matplotlib numpy
+  pip install pyserial matplotlib numpy pillow
 ```
 #### - 📚 Llibreries d'Arduino (des del gestor de llibreries de l'IDE)
 - DHT kxn
