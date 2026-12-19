@@ -31,6 +31,7 @@
 //          8 = interval de temp/humitat      A = desenes de ms
 //          9 = radar en escombrat automàtic  10 = radar a un angle fix, A = graus
 //         11 = interval de l'òrbita          A = desenes de ms
+//         12 = maniobra d'òrbita             A = nova altitud en km
 //
 //  TORNS: el LoRa no pot emetre i rebre alhora. El satèl·lit envia un paquet i calla; Terra respon
 //  sempre amb una ordre, i quan el satèl·lit la rep torna a emetre. Si no li arriba, ho fa sol al
@@ -104,6 +105,7 @@ const uint8_t ORD_FREQUENCIA = 8;   // Dada A = interval en desenes de milisegon
 const uint8_t ORD_RASTREIG = 9;
 const uint8_t ORD_ANGLE = 10;       // Dada A = angle en graus
 const uint8_t ORD_FREQ_ORBITA = 11; // Dada A = interval en desenes de milisegons
+const uint8_t ORD_ALTITUD = 12;     // Dada A = altitud de l'òrbita en km
 
 const uint8_t SENSOR_DHT = 0b01;    // Bits de l'estat dels sensors (dada A del heartbeat)
 const uint8_t SENSOR_US = 0b10;
@@ -517,6 +519,11 @@ void processaComandaPython(String mensaje) {
       long ms = mensaje.substring(17).toInt();
       if (ms < 0) ms = 0;
       programarOrdre(ORD_FREQ_ORBITA, (uint16_t)(ms / 10), 2);
+   }
+   else if (mensaje.startsWith("Altitud:")) {
+      long km = mensaje.substring(8).toInt();
+      if (km < 0) km = 0;
+      programarOrdre(ORD_ALTITUD, (uint16_t)km, 2);
    }
    else if (mensaje == "ModoRastreo") {
       modoJoystick = false;

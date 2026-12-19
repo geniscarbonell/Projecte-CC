@@ -19,7 +19,7 @@
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
 | **Satèl·lit** | És l'encarregat de captar les dades de l'entorn i transmetre-les a l'estació terra:<br><br>**Monitoratge ambiental<br>Detecció d'objectes<br>Gestió d'alarmes<br>Càlcul de l'òrbita<br>Càlcul de mitjanes<br>Comunicació per ràdio LoRa**.|<img width="1100" height="600" alt="Satélite dorado sobre la Tierra" src="https://github.com/user-attachments/assets/60074559-ec5d-4c24-8798-4f2ccc271499" />|
-| **Estació de terra** | Una placa Arduino que rep la ràdio i llegeix el joystick, i un programa en Python que s'encarrega de processar i representar la informació enviada pel satèl·lit:<br><br>**Interpretació de dades<br>Visualització temperatura i humitat<br>Radar ultrasònic<br>Control recepció de dades<br>Càlcul de mitjanes<br>Detecció d'errors de comunicació<br>Visualització 3D de l'òrbita<br>Control del radar amb joystick<br>Registre d'esdeveniments**| <img width="1672" height="941" alt="Centro de Control Terra en Órbita" src="https://github.com/user-attachments/assets/eb3526d0-1ec6-475e-bf35-f39ca30fdd2a" /> |
+| **Estació de terra** | Una placa Arduino que rep la ràdio i llegeix el joystick, i un programa en Python que s'encarrega de processar i representar la informació enviada pel satèl·lit:<br><br>**Interpretació de dades<br>Visualització temperatura i humitat<br>Radar ultrasònic<br>Control recepció de dades<br>Càlcul de mitjanes<br>Detecció d'errors de comunicació<br>Seguiment de l'òrbita en 3D i en un mapa<br>Maniobres per esquivar deixalles<br>Control per veu<br>Informe de missió<br>Control del radar amb joystick<br>Registre d'esdeveniments**| <img width="1672" height="941" alt="Centro de Control Terra en Órbita" src="https://github.com/user-attachments/assets/eb3526d0-1ec6-475e-bf35-f39ca30fdd2a" /> |
 
 ## ⚙️ 4. Components i tecnologies
 
@@ -62,14 +62,30 @@
 > ⚠️ El servomotor s'alimenta des de la placa del satèl·lit. Si els seus pics de corrent la reinicien, cal posar un condensador de 470-1000 µF entre 5V i GND, a prop del servo, o alimentar-lo amb una font de 5 V a part **amb el GND unit al de la placa**.
 
 ## 🚨 5. Funcionalitats implementades
+
+<img width="900" alt="Pantalla principal de l'estació de terra" src="imatges/principal.png" />
+
 ### 1.Monitoratge ambiental🌍
 El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra.<br>Aquestes dades es mostren gràficament juntament amb la mitjana de les 10 últimes temperatures.
 ### 2. Radar ultrasònic📡
 Mitjançant un sensor ultrasònic instal·lat sobre un servomotor, el sistema pot detectar objectes i la seva distància segons l'angle d'orientació. Aquesta funcionalitat pot ser útil per detectar possible brossa espacial que estigui amenaçant la integritat del nostre satèl·lit.<br>Té dos modes de funcionament:<br>
 **-Escombratge automàtic:** el radar va i ve de 0° a 180°<br>
 **-Control amb joystick:** el radar apunta cap on apunta la palanca. Si es deixa anar, es queda a l'última posició, i amb el botó torna a 90°
-### 3. Simulador orbital🌍
-El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6° d'inclinació, amb el temps accelerat 90 vegades (una volta cada 62 segons, aproximadament). L'estació de terra la mostra sobre un globus terraqüi 3D, que es pot girar amb el ratolí, amb l'altitud, la latitud i la velocitat.<br>Si s'atura la telemetria, el satèl·lit continua orbitant i, en reprendre-la, la gràfica salta a la posició real.
+### 3. Seguiment de l'òrbita🌍
+<img width="900" alt="Finestra de seguiment de l'òrbita" src="imatges/seguiment.png" />
+
+El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6° d'inclinació, amb el temps accelerat 90 vegades (una volta cada 62 segons, aproximadament). L'estació de terra la mostra en una finestra de seguiment amb:
+- **Globus terraqüi 3D**, que es pot girar amb el ratolí. La Terra gira, i el dia i la nit són els reals: a la part fosca es veuen els llums de les ciutats
+- **Mapa de seguiment**, com els dels centres de control: per on ha passat el satèl·lit, per on passarà i quina zona de la Terra veu
+- **Dades de vol:** altitud, velocitat, durada d'una volta, coordenades i si és al sol o a l'ombra de la Terra (eclipsi)
+- **Proper pas:** compte enrere fins que el satèl·lit torna a passar per sobre de l'estació, i a quina alçada es veurà
+
+Entre una posició rebuda i la següent, la terra calcula on és el satèl·lit perquè es mogui amb suavitat. Si s'atura la telemetria, el satèl·lit continua orbitant i, en reprendre-la, la gràfica salta a la posició real.
+
+#### Maniobres i deixalles espacials☄️
+<img width="900" alt="Alarma de perill de xoc" src="imatges/alarma.png" />
+
+Si el radar detecta un objecte a menys de 10 cm, salta l'alarma de perill de xoc. Amb **Esquivar-la**, la terra envia una ordre per ràdio i el satèl·lit canvia d'òrbita: puja 150 km a poc a poc i, com que és més amunt, va més lent (tercera llei de Kepler). També es pot demanar qualsevol altitud entre 300 i 2000 km des de la finestra de seguiment.
 ### 4. Comunicació i detecció d'errors⚠️
 **-Heartbeat:** Enviament d'un senyal cada 15 segons per comprovar que la comunicació continua activa, fins i tot en pausa<br>
 **-Checksum:** Verificació de la veracitat de les dades rebudes<br>
@@ -85,7 +101,8 @@ El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6
 - Establir un límit de temperatura
 - Seleccionar on es calculen les mitjanes (satèl·lit o terra)
 - Triar el mode del radar: escombratge automàtic o joystick
-- Obrir la vista 3D de l'òrbita
+- Obrir el seguiment de l'òrbita
+- Canviar l'altitud de l'òrbita o esquivar una deixalla
 
 ### 6. Control per veu🎙️
 Prement el botó del micròfon es poden donar ordres en català. El programa busca paraules clau i, si cal, un número:
@@ -95,7 +112,9 @@ Prement el botó del micròfon es poden donar ordres en català. El programa bus
 | «temperatura trenta» · «límit de vint-i-cinc coma cinc graus» | Canvia el límit de temperatura |
 | «temperatura cada tres segons» | Canvia cada quant s'envien la temperatura i la humitat |
 | «òrbita cada quatre segons» | Canvia cada quant s'envia la posició orbital |
-| «mostra l'òrbita» | Obre la vista 3D |
+| «mostra l'òrbita» · «mapa» | Obre el seguiment de l'òrbita |
+| «esquiva» · «maniobra» | Fa la maniobra d'evasió |
+| «informe» | Crea l'informe de missió |
 | «comença» · «pausa» · «continua» | Controla la recepció de dades |
 | «radar automàtic» · «joystick» | Tria el mode del radar |
 | «mitjana a terra» · «mitjana al satèl·lit» | Tria on es calcula la mitjana |
@@ -104,6 +123,9 @@ El reconeixement es fa a l'ordinador amb [Vosk](https://alphacephei.com/vosk/), 
 
 ### 7. Registre d'esdeveniments📝
 Les comandes, les alarmes i les observacions de l'usuari es guarden amb data i hora al fitxer `registro_eventos.txt`. Des de la interfície es poden filtrar per tipus i per data.
+
+### 8. Informe de missió📄
+El botó **Informe PDF** crea un resum de la sessió en una pàgina: estadístiques, gràfica de temperatura i humitat, recorregut del satèl·lit i últimes alarmes i notes. Es desa a la carpeta `informes/` i s'obre sol.
 
 ## 📶 6. Protocol de comunicació
 
@@ -134,10 +156,16 @@ La descripció completa del protocol, byte a byte i amb totes les ordres, és al
 | :--- | :--- |
 | `satelit/satelit.ino` | Codi de l'Arduino del satèl·lit |
 | `estacio_terra/estacio_terra.ino` | Codi de l'Arduino de l'estació de terra |
-| `estacio_Terra.py` | Interfície gràfica |
+| `estacio_Terra.py` | Interfície gràfica (programa principal) |
+| `vista_orbita.py` | Globus 3D i mapa de seguiment |
+| `calculos_orbita.py` | Càlculs de l'òrbita: Kepler, posició del Sol, eclipsis i passos per sobre de l'estació |
+| `informe.py` | Informe de missió en PDF |
+| `estilo.py` | Colors i dibuixos que comparteixen les finestres |
 | `control_veu.py` | Control per veu: escolta el micròfon i ho converteix en ordres |
 | `tierra.jpg` | Imatge de la Terra per a la vista 3D ([Blue Marble](https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.png), NASA Goddard Space Flight Center, imatge de Reto Stöckli, domini públic) |
-| `Tests unitaris/` | Proves de cada component per separat |
+| `tierra_noche.jpg` | La Terra de nit ([The Earth at Night](https://commons.wikimedia.org/wiki/File:The_earth_at_night.jpg), NASA Earth Observatory, domini públic) |
+| `imatges/` | Captures de la interfície |
+| `Tests unitaris/` | Proves de cada component per separat. Els càlculs de l'òrbita es comproven sols amb `python "Tests unitaris/gràfics órbita/test_calculos.py"` |
 
 
 ## 🔍 Veure les dades del satèl·lit directament
@@ -158,6 +186,8 @@ El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-l
 
 
 ## Com executar-ho
+
+> La posició de l'estació (Barcelona) es pot canviar a `calculos_orbita.py`, amb `LATITUD_ESTACION` i `LONGITUD_ESTACION`.
 
 1. Configura els dos mòduls LoRa amb els mateixos paràmetres (freqüència, velocitat...) i el port sèrie a 9600 bps
 2. Carrega `satelit/satelit.ino` a la placa del satèl·lit

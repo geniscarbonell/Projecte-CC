@@ -1,7 +1,6 @@
 import os
 import time
 import math
-import random
 import wave
 import tempfile
 import threading
@@ -17,35 +16,17 @@ except ImportError:
 
 import numpy as np
 import serial
-from PIL import Image, ImageTk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from control_veu import Escucha        # Control per veu (fitxer control_veu.py)
-
-
-# --- COLORS DE LA INTERFÍCIE (negre, vermell i blau) ---
-BG_MAIN = "#07090E"        # Fons general
-BG_PANEL = "#0D111A"       # Fons dels panells
-BG_HEADER = "#121826"      # Barra del títol de cada panell
-BG_INPUT = "#151C2B"       # Botons i camps de text
-BG_RADAR = "#0B101B"       # Fons del semicercle del radar
-BORDER_DIM = "#1E293B"     # Línies separadores
-BORDER_GLOW = "#334155"    # Vora dels botons
-
-FG_PRIMARY = "#F1F5F9"     # Text principal
-FG_MUTED = "#64748B"       # Text secundari
-
-HUD_RED = "#FF3B4E"        # Color principal, i problemes
-HUD_RED_DARK = "#3B1219"   # Botó vermell amb el ratolí a sobre
-HUD_CYAN = "#38BDF8"       # Segon color, i tot va bé
-HUD_CYAN_DARK = "#0C2D42"  # Botó seleccionat o amb el ratolí a sobre
-HUD_YELLOW = "#FFC94D"     # Només a la pantalla d'alarma i al satèl·lit
-HUD_GREEN = "#4ADE9C"      # Només al missatge "Problema resolt!"
-ALARMA_OSCURO = "#4A0714"  # La pantalla d'alarma canvia entre aquests dos colors
-ALARMA_MEDIO = "#A3132B"
-
-FONT_HUD = "Segoe UI"
+from calculos_orbita import (
+    ACELERACION, Orbita, a_bordo_de_la_tierra, direccion_sol, elevacion, en_sombra, latitud_longitud, periodo,
+    proximo_paso, tiempo_simulado, velocidad
+)
+from control_veu import Escucha        # Control per veu
+from estilo import *                   # Colors i dibuixos compartits
+from informe import crear_informe
+from vista_orbita import CARPETA, GloboTierra, MapaTierra, cargar_texturas
 
 
 # --- VALORS PER DEFECTE (han de coincidir amb els de satelit.ino i estacio_terra.ino) ---
@@ -61,8 +42,15 @@ VIDA_PUNT_RADAR = 9.0      # Segons que un punt del radar es queda a la pantalla
 MAX_PUNTS_RADAR = 20       # Quants punts com a màxim es veuen alhora
 LIMIT_ENLLAC_ACTIU_S = 8.0     # Sense paquets durant 8 s (n'arriba un cada ~1,3 s) amb el satèl·lit actiu = enllaç perdut
 LIMIT_ENLLAC_PAUSA_S = 20.0    # Pausat només envia el heartbeat cada 15 s: 15 s + 5 s de marge
-MAX_PUNTS_ORBITA = 120     # Només es dibuixen els últims 120 punts de l'òrbita (unes 5 voltes)
-SALT_ORBITA_S = 4.0        # Si la posició arriba 4 s més tard del que toca = salt al rastre
+SALT_ORBITA_S = 4.0        # Si la posició arriba 4 s més tard del que toca = salt al recorregut
+ALTITUD_DEFECTE_KM = 400.0     # Altitud de l'òrbita en engegar el satèl·lit
+ALTITUD_MIN_KM = 300.0     # Altituds que accepta el satèl·lit
+ALTITUD_MAX_KM = 2000.0
+SALT_EVASIO_KM = 150.0     # Quant puja per esquivar una deixalla...
+SOSTRE_EVASIO_KM = 1000.0  # ...fins a aquesta altitud. Després torna a baixar a 400 km
+DISTANCIA_PERILL_CM = 10.0     # Un objecte més a prop que això és un perill de xoc
+DURADA_PERILL_S = 20.0     # El radar triga fins a 18 s a tornar a mirar cap al mateix lloc
+TREVA_EVASIO_S = 60.0      # Després d'una evasió no es torna a avisar durant 1 minut
 DURADA_ALARMA_S = 20.0     # Segons que dura l'alarma de temperatura si no n'arriba cap de nova
 DURADA_PANTALLA_S = 30.0   # La pantalla d'alarma es tanca sola al cap de 30 s (la franja s'hi queda)
 DURADA_RESUELTO_S = 3.5    # Segons que es veu el missatge "Problema resolt!"
@@ -86,7 +74,6 @@ datos_grafica = queue.Queue()   # Serveix perquè el fil de recepció i la gràf
 simulando_error = False
 errores_descartados = 0         # Els errors del checksum
 TIPOS_EVENTO = {"Tot": None, "Ordres": "Comando", "Alarmes": "Alarma", "Notes": "Observacio"}   # Filtre -> tipus al fitxer
-IMAGEN_TIERRA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tierra.jpg")   # Foto de la NASA
 LOG_FILE = "registro_eventos.txt"   # Fitxer on es guarden els esdeveniments del programa
 refrescar_eventos = False       # El fil de recepció ho posa a True i el fil principal repinta el registre
 
@@ -105,19 +92,26 @@ enlace_perdido = False
 alarmas_vistas = set()              # Problemes que l'operador ja ha vist i tancat
 sonido_activo = True                # Sirena de l'ordinador activada
 
-# --- VARIABLES I CONSTANTS DE L'ÒRBITA ---
-R_EARTH = 6371000          # Radi de la Terra en metres
-G_GRAV = 6.67430e-11       # Constant gravitacional
-M_EARTH = 5.97219e24       # Massa de la Terra
-
-orbita_x = deque(maxlen=MAX_PUNTS_ORBITA)
-orbita_y = deque(maxlen=MAX_PUNTS_ORBITA)
-orbita_z = deque(maxlen=MAX_PUNTS_ORBITA)
-
+# --- VARIABLES DE L'ÒRBITA ---
+orbita = Orbita()                   # Posicions rebudes (vegeu calculos_orbita.py)
+altitud_pedida = ALTITUD_DEFECTE_KM     # Altitud que s'ha demanat al satèl·lit (km)
 ventana_orbita = None
-globo = None                # Dibuix 3D de la Terra (GloboTierra)
-info_orbita = None
-ultima_orbita = 0.0         # time.time() de l'última posició rebuda
+globo = None                        # Dibuix 3D de la Terra (GloboTierra)
+mapa = None                         # Mapa pla (MapaTierra)
+datos_vuelo = {}                    # Etiquetes de la finestra de l'òrbita amb les dades de vol
+altitud_texto = None                # Camp de text de la nova altitud
+estadoAltitud = None                # Línia d'estat de les maniobres
+proximo = None                      # Últim resultat de proximo_paso()
+ultimo_calculo_paso = 0.0
+ultimo_dibujo_orbita = 0.0
+
+# --- DEIXALLES ESPACIALS ---
+lecturas_cerca = deque(maxlen=2)    # time.time() de les últimes lectures massa a prop
+ultimo_peligro = 0.0                # Última vegada que s'ha confirmat un objecte massa a prop
+distancia_peligro = 0.0             # A quina distància era (cm)
+esquivado_hasta = 0.0               # Després d'esquivar no es torna a avisar fins a aquesta hora
+
+inicio_sesion = datetime.now()      # Per a l'informe de missió
 
 
 def enviar_serie(comando):
@@ -285,7 +279,7 @@ def recepcion():
                         x = float(trozos[1])
                         y = float(trozos[2])
                         z = float(trozos[3])
-                        datos_grafica.put(("orbita", x, y, z))
+                        datos_grafica.put(("orbita", x, y, z, time.time()))
                     except ValueError:
                         pass
 
@@ -472,6 +466,7 @@ def EnviarFrecuenciaOrbita():
         return
     enviar_serie(f"FrecuenciaOrbita:{int(segons * 1000)}\n")
     freq_orbita_s = segons
+    orbita.margen = segons + SALT_ORBITA_S
     frecuenciaOrbita.set("")
     estadoFreqOrbita.config(text=f"Ara: cada {segons:.1f} s (mínim {FREQ_ORBITA_MIN_S:.1f})", fg=HUD_CYAN)
     registrar_evento("Comando", f"Posició orbital cada {segons} s")
@@ -513,293 +508,233 @@ def cerrar_programa():
     window.destroy()
 
 
-# --- FINESTRA DE L'ÒRBITA EN 3D ---
-class GloboTierra(Canvas):
-    """Globus terraqüi en 3D amb una imatge real de la NASA i l'òrbita del satèl·lit.
+# --- MANIOBRES I DEIXALLES ESPACIALS ---
+def maniobrar(km):
+    """Demana al satèl·lit que canviï l'altitud de la seva òrbita.
 
-    Per a cada píxel del cercle es calcula quin punt de la Terra s'hi veu (latitud i longitud)
-    i s'agafa el color d'aquell punt de la imatge. Arrossegant amb el ratolí es gira i amb la
-    roda s'apropa o s'allunya.
+    Paràmetres: km = nova altitud
+    Retorna: res
     """
-
-    def __init__(self, parent):
-        """Crea el globus i connecta el ratolí.
-
-        Paràmetres: parent = finestra on va
-        Retorna: res
-        """
-        super().__init__(parent, bg=BG_MAIN, highlightthickness=0, cursor="fleur")
-        try:
-            with Image.open(IMAGEN_TIERRA) as imagen:
-                colores = np.asarray(imagen.convert("RGB"), dtype=np.float32) / 255
-        except OSError as e:
-            print(f"[SYS] No es pot obrir la imatge de la Terra ({e}). Es dibuixa una esfera blava.")
-            colores = np.full((2, 4, 3), (0.05, 0.15, 0.4), dtype=np.float32)
-        # Aclarim la imatge, amb una mica més de blau: el mar original és gairebé negre
-        self.textura = np.clip(colores ** 0.7 * np.array([0.88, 1.0, 1.15], dtype=np.float32), 0, 1)
-        self.azimut = math.radians(-20)       # Des d'on mirem la Terra
-        self.elevacion = math.radians(22)
-        self.zoom = 1.0
-        self.raton = None                     # Última posició del ratolí mentre s'arrossega
-        self.pendiente = False                # True si ja hi ha un dibuix demanat
-        self.foto = None                      # Tkinter necessita que guardem la imatge
-        self.geometrias = {}                  # Geometria de l'esfera ja calculada per a cada radi
-        self.bind("<Configure>", lambda e: self.pedir_dibujo())
-        self.bind("<ButtonPress-1>", self.empezar_arrastre)
-        self.bind("<B1-Motion>", self.arrastrar)
-        self.bind("<ButtonRelease-1>", self.soltar)
-        self.bind("<MouseWheel>", self.acercar)
-
-    def empezar_arrastre(self, event):
-        """Guarda on s'ha clicat per començar a girar.
-
-        Paràmetres: event = clic del ratolí
-        Retorna: res
-        """
-        self.raton = (event.x, event.y)
-
-    def arrastrar(self, event):
-        """Gira el globus segons el moviment del ratolí.
-
-        Paràmetres: event = moviment del ratolí
-        Retorna: res
-        """
-        if self.raton is None:
-            return
-        dx, dy = event.x - self.raton[0], event.y - self.raton[1]
-        self.raton = (event.x, event.y)
-        self.azimut -= dx * 0.008 / self.zoom
-        self.elevacion = max(-1.5, min(1.5, self.elevacion + dy * 0.008 / self.zoom))
-        self.pedir_dibujo()
-
-    def soltar(self, event):
-        """Acaba de girar i torna a dibuixar la Terra amb tota la qualitat.
-
-        Paràmetres: event = moment de deixar anar el botó
-        Retorna: res
-        """
-        self.raton = None
-        self.pedir_dibujo()
-
-    def acercar(self, event):
-        """Apropa o allunya la vista amb la roda del ratolí.
-
-        Paràmetres: event = gir de la roda
-        Retorna: res
-        """
-        self.zoom = max(0.6, min(2.0, self.zoom * (1.1 if event.delta > 0 else 1 / 1.1)))
-        self.pedir_dibujo()
-
-    def pedir_dibujo(self):
-        """Demana un dibuix nou. Si ja n'hi ha un de pendent no en fa un altre.
-
-        Paràmetres: cap
-        Retorna: res
-        """
-        if not self.pendiente:
-            self.pendiente = True
-            self.after_idle(self.dibujar)
-
-    def ejes_vista(self):
-        """Calcula cap on apunten la dreta, el dalt i l'observador.
-
-        Paràmetres: cap
-        Retorna: matriu 3x3, amb un vector a cada fila
-        """
-        ca, sa = math.cos(self.azimut), math.sin(self.azimut)
-        ce, se = math.cos(self.elevacion), math.sin(self.elevacion)
-        return np.array([[-sa, ca, 0], [-se * ca, -se * sa, ce], [ce * ca, ce * sa, se]])
-
-    def geometria_esfera(self, radio):
-        """Calcula el que només depèn de la mida de l'esfera: els punts visibles, la llum i la vora.
-
-        Paràmetres: radio = radi en píxels
-        Retorna: (màscara del cercle, punts, llum, atmosfera, transparència)
-        """
-        if radio not in self.geometrias:
-            if len(self.geometrias) > 4:      # No guardem totes les mides per on ha passat la finestra
-                self.geometrias.clear()
-            eje = (np.arange(2 * radio, dtype=np.float32) + 0.5 - radio) / radio
-            x, y = np.meshgrid(eje, -eje)
-            distancia = np.sqrt(x * x + y * y)
-            alfa = (np.clip((1 - distancia) * radio, 0, 1) * 255).astype(np.uint8)     # Vora suau
-            dentro = np.flatnonzero(distancia < 1)
-            x, y = x.ravel()[dentro], y.ravel()[dentro]
-            z = np.sqrt(1 - x * x - y * y)
-            luz = 0.3 + 0.85 * np.clip(-0.4 * x + 0.45 * y + 0.8 * z, 0, 1)            # Llum des de dalt a l'esquerra
-            borde = 0.45 * (1 - z) ** 3                                                # Atmosfera: vora blavosa
-            atmosfera = borde[:, None] * np.array([90, 190, 255], dtype=np.float32)
-            luz = (luz * (1 - borde) * 255)[:, None]
-            self.geometrias[radio] = (dentro, np.stack([x, y, z], axis=1), luz, atmosfera, alfa)
-        return self.geometrias[radio]
-
-    def imagen_esfera(self, radio, vista):
-        """Genera la imatge de la Terra vista des de l'angle actual.
-
-        Mentre s'arrossega la calcula a la meitat de resolució, perquè giri amb fluïdesa.
-        Paràmetres: radio = radi en píxels, vista = matriu d'ejes_vista()
-        Retorna: PhotoImage de mida 2*radio
-        """
-        r = radio // 2 if self.raton is not None else radio
-        dentro, puntos, luz, atmosfera, alfa = self.geometria_esfera(r)
-
-        p = puntos @ vista.astype(np.float32)                       # Punt de la Terra de cada píxel
-        alto, ancho = self.textura.shape[:2]
-        fila = ((0.5 - np.arcsin(np.clip(p[:, 2], -1, 1)) / np.pi) * alto).astype(np.int32)
-        columna = ((np.arctan2(p[:, 1], p[:, 0]) / (2 * np.pi) + 0.5) * ancho).astype(np.int32)
-        color = self.textura[np.clip(fila, 0, alto - 1), columna % ancho] * luz + atmosfera
-
-        pixeles = np.zeros((4 * r * r, 4), dtype=np.uint8)
-        pixeles[dentro, :3] = np.minimum(color, 255)
-        pixeles = pixeles.reshape(2 * r, 2 * r, 4)
-        pixeles[..., 3] = alfa
-        imagen = Image.fromarray(pixeles)
-        if r != radio:
-            imagen = imagen.resize((2 * radio, 2 * radio), Image.Resampling.BILINEAR)
-        return ImageTk.PhotoImage(imagen, master=self)
-
-    def dibujar_linea(self, puntos, vista, centro, escala, color, grosor):
-        """Dibuixa una línia 3D. La part que queda darrere la Terra surt fina i puntejada.
-
-        Paràmetres: puntos = array Nx3 en radis terrestres, vista = matriu d'ejes_vista(),
-                    centro = (x, y) en píxels, escala = píxels per radi, color i grosor = de la línia
-        Retorna: res
-        """
-        if len(puntos) < 2:
-            return
-        p = puntos @ vista.T
-        oculto = (p[:, 2] < 0) & (p[:, 0] ** 2 + p[:, 1] ** 2 < 1)
-        xy = np.stack([centro[0] + p[:, 0] * escala, centro[1] - p[:, 1] * escala], axis=1)
-        inicio = 0
-        for k in range(1, len(p)):            # Tallem la línia cada cop que s'amaga o torna a sortir
-            if k == len(p) - 1 or oculto[k] != oculto[inicio]:
-                tramo = xy[inicio:k + 1].ravel().tolist()
-                if oculto[inicio]:
-                    self.create_line(*tramo, fill=mezclar(BG_MAIN, color, 0.5), width=1, dash=(2, 5))
-                else:
-                    self.create_line(*tramo, fill=color, width=grosor)
-                inicio = k
-
-    def dibujar(self):
-        """Dibuixa les estrelles, la Terra, l'equador, el recorregut i el satèl·lit.
-
-        Paràmetres: cap (fa servir orbita_x, orbita_y i orbita_z)
-        Retorna: res
-        """
-        self.pendiente = False
-        w, h = self.winfo_width(), self.winfo_height()
-        if w < 50 or h < 50:
-            return
-        self.delete("all")
-        centro = (w / 2, h / 2)
-        radio = max(40, int(min(w, h) * 0.39 * self.zoom))
-        vista = self.ejes_vista()
-
-        azar = random.Random(10)              # Sempre la mateixa llavor: les estrelles no es mouen
-        for _ in range(140):
-            x, y, r = azar.random() * w, azar.random() * h, azar.choice((0.5, 0.5, 1, 1.5))
-            self.create_oval(x - r, y - r, x + r, y + r, outline="", fill=mezclar(BG_MAIN, FG_PRIMARY, azar.uniform(0.3, 0.9)))
-
-        self.foto = self.imagen_esfera(radio, vista)
-        self.create_image(*centro, image=self.foto)
-
-        angulo = np.linspace(0, 2 * np.pi, 121)
-        ecuador = np.stack([np.cos(angulo), np.sin(angulo), np.zeros_like(angulo)], axis=1) * 1.002
-        self.dibujar_linea(ecuador, vista, centro, radio, HUD_RED, 1)
-
-        if orbita_x:
-            posiciones = np.array([orbita_x, orbita_y, orbita_z]).T / R_EARTH
-            for tramo in tramos_orbita(posiciones):
-                self.dibujar_linea(tramo, vista, centro, radio, HUD_CYAN, 2)
-            x, y, z = vista @ posiciones[-1]
-            px, py = centro[0] + x * radio, centro[1] - y * radio
-            if z < 0 and x * x + y * y < 1:
-                self.create_oval(px - 7, py - 7, px + 7, py + 7, outline=HUD_RED, width=2, dash=(3, 3))
-                self.create_text(px, py + 18, text="darrere la Terra", fill=FG_PRIMARY, font=(FONT_HUD, 9))
-            else:
-                dibujar_satelite(self, px, py, 0.6)
-        self.create_text(12, h - 14, text="Arrossega per girar  ·  Roda per apropar", anchor="w", fill=FG_MUTED, font=(FONT_HUD, 9))
+    global altitud_pedida
+    altitud_pedida = km
+    orbita.pedir_altitud(km, time.time())
+    enviar_serie(f"Altitud:{km:.0f}\n")
+    registrar_evento("Comando", f"Maniobra d'òrbita: nova altitud de {km:.0f} km")
+    if ventana_orbita is not None and ventana_orbita.winfo_exists():
+        estadoAltitud.config(text=f"Demanat: {km:.0f} km (entre {ALTITUD_MIN_KM:.0f} i {ALTITUD_MAX_KM:.0f})", fg=HUD_CYAN)
 
 
-def tramos_orbita(posiciones):
-    """Converteix les posicions rebudes en corbes suaus que segueixen l'òrbita.
-
-    Entre dues posicions afegeix punts intermedis perquè la línia no travessi la Terra.
-    Talla el recorregut on hi ha un forat (NaN) o un salt massa gran.
-    Paràmetres: posiciones = array Nx3 en radis terrestres
-    Retorna: llista d'arrays Mx3, un per cada tram seguit
-    """
-    tramos, actual = [], []
-    f = np.linspace(0, 1, 7)[1:, None]
-    for p in posiciones:
-        if np.isnan(p).any():
-            tramos.append(actual)
-            actual = []
-            continue
-        if actual:
-            a, ra, rp = actual[-1], np.linalg.norm(actual[-1]), np.linalg.norm(p)
-            if ra == 0 or rp == 0 or np.dot(a, p) / (ra * rp) < -0.5:     # Més de 120°: no sabem per on ha passat
-                tramos.append(actual)
-                actual = [p]
-                continue
-            recta = a + (p - a) * f
-            radios = ra + (rp - ra) * f
-            actual.extend(recta / np.linalg.norm(recta, axis=1, keepdims=True) * radios)
-        else:
-            actual.append(p)
-    tramos.append(actual)
-    return [np.array(t) for t in tramos if len(t) > 1]
-
-
-def abrir_ventana_orbita():
-    """Obre la finestra 3D de l'òrbita amb la Terra, o la porta al davant si ja és oberta.
+def EnviarAltitud():
+    """Comprova i envia l'altitud que ha escrit l'usuari a la finestra de l'òrbita.
 
     Paràmetres: cap
     Retorna: res
     """
-    global ventana_orbita, globo, info_orbita
+    km = leer_numero(altitud_texto)
+    if km is None or not ALTITUD_MIN_KM <= km <= ALTITUD_MAX_KM:
+        estadoAltitud.config(text=f"Escriu un número entre {ALTITUD_MIN_KM:.0f} i {ALTITUD_MAX_KM:.0f}", fg=HUD_RED)
+        return
+    altitud_texto.set("")
+    maniobrar(round(km))
+
+
+def Esquivar():
+    """Maniobra d'evasió: puja l'òrbita per apartar-se d'un objecte. Si ja és molt amunt, la baixa.
+
+    Paràmetres: cap
+    Retorna: text que explica la maniobra
+    """
+    global esquivado_hasta, ultimo_peligro
+    altitud = orbita.altitud_km()
+    if altitud is None or orbita.maniobrando(time.time()):
+        altitud = altitud_pedida               # Encara no ha arribat a l'altitud de l'última maniobra
+    km = round(altitud) + SALT_EVASIO_KM
+    if km > SOSTRE_EVASIO_KM:
+        km = ALTITUD_DEFECTE_KM
+    esquivado_hasta = time.time() + TREVA_EVASIO_S
+    ultimo_peligro = 0.0
+    lecturas_cerca.clear()
+    maniobrar(km)
+    return f"Maniobra d'evasió en marxa: el satèl·lit va cap als {km:.0f} km d'altitud."
+
+
+def vigilar_deixalles(distancia):
+    """Avisa si el radar veu un objecte massa a prop del satèl·lit.
+
+    Calen dues lectures en pocs segons perquè un eco fals no faci saltar l'alarma.
+    Paràmetres: distancia = cm (0 = sense eco)
+    Retorna: res
+    """
+    global ultimo_peligro, distancia_peligro
+    ahora = time.time()
+    if not 0 < distancia <= DISTANCIA_PERILL_CM or ahora < esquivado_hasta:
+        return
+    lecturas_cerca.append(ahora)
+    if len(lecturas_cerca) == 2 and ahora - lecturas_cerca[0] < 4:
+        if ahora - ultimo_peligro > DURADA_PERILL_S:
+            registrar_evento("Alarma", f"Possible deixalla espacial a {distancia:.1f} cm del satèl·lit")
+        ultimo_peligro = ahora
+        distancia_peligro = distancia
+
+
+# --- INFORME DE MISSIÓ ---
+def CrearInforme():
+    """Botó Informe: crea un PDF amb el resum de la sessió, en un altre fil per no aturar la interfície.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    informeButton.config(state="disabled", text="Creant...")
+    eventos = []
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            eventos = [linea for linea in f if linea[:19] >= f"{inicio_sesion:%Y-%m-%d %H:%M:%S}"]
+    datos = {
+        "inicio": inicio_sesion, "tiempo": list(eje_x), "temperaturas": list(temperaturas), "humedades": list(humedades),
+        "tiempo_media": list(eje_x_media), "medias": list(medias), "limite": limit_actual_c, "altitud": orbita.altitud_km(),
+        "errores": errores_descartados, "posiciones": list(orbita.posiciones), "eventos": eventos,
+        "imagen": os.path.join(CARPETA, "tierra.jpg"),
+    }
+    ruta = os.path.join(CARPETA, "informes", f"informe_{datetime.now():%Y-%m-%d_%H-%M-%S}.pdf")
+
+    def trabajar():
+        """Crea el fitxer i avisa la interfície per la cua.
+
+        Paràmetres: cap
+        Retorna: res
+        """
+        try:
+            crear_informe(ruta, datos)
+            datos_grafica.put(("informe", ruta, ""))
+        except Exception as e:
+            datos_grafica.put(("informe", ruta, str(e)))
+
+    threading.Thread(target=trabajar, daemon=True).start()
+
+
+def informe_acabado(ruta, error):
+    """Obre l'informe quan ja està creat.
+
+    Paràmetres: ruta = fitxer PDF, error = text de l'error, o "" si ha anat bé
+    Retorna: res
+    """
+    informeButton.config(state="normal", text="Informe PDF")
+    if error:
+        registrar_evento("Alarma", f"No s'ha pogut crear l'informe: {error}")
+        return
+    registrar_evento("Comando", f"Informe de missió creat: informes/{os.path.basename(ruta)}")
+    if hasattr(os, "startfile"):               # Només existeix a Windows
+        try:
+            os.startfile(ruta)
+        except OSError as e:
+            print(f"[SYS] No es pot obrir l'informe: {e}")
+
+
+# --- FINESTRA DE L'ÒRBITA ---
+def abrir_ventana_orbita():
+    """Obre la finestra de seguiment (globus, mapa, dades i maniobres), o la porta al davant si ja és oberta.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    global ventana_orbita, globo, mapa, altitud_texto, estadoAltitud
 
     if ventana_orbita is not None and ventana_orbita.winfo_exists():
         ventana_orbita.lift()
         return
 
     ventana_orbita = Toplevel(window)
-    ventana_orbita.title("Òrbita del satèl·lit")
-    ventana_orbita.geometry("780x760")
+    ventana_orbita.title("Seguiment del satèl·lit")
+    ancho_pantalla, alto_pantalla = window.winfo_screenwidth(), window.winfo_screenheight()
+    ancho, alto = min(1320, ancho_pantalla - 40), min(740, alto_pantalla - 100)
+    ventana_orbita.geometry(f"{ancho}x{alto}+{(ancho_pantalla - ancho) // 2}+{(alto_pantalla - alto) // 3}")
     ventana_orbita.configure(bg=BG_MAIN)
+    ventana_orbita.columnconfigure(0, weight=5, uniform="mitat")
+    ventana_orbita.columnconfigure(1, weight=7, uniform="mitat")
+    ventana_orbita.rowconfigure(0, weight=1)
 
-    Frame(ventana_orbita, bg=HUD_RED, height=3).pack(fill=X)
-    info_orbita = Label(
-        ventana_orbita, text="Esperant la posició del satèl·lit...",
-        bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 12, "bold"), pady=8
+    texturas = cargar_texturas()
+    globo = GloboTierra(ventana_orbita, orbita, texturas)
+    globo.grid(row=0, column=0, sticky="nsew")
+
+    derecha = Frame(ventana_orbita, bg=BG_MAIN)
+    derecha.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=10)
+
+    fila = Frame(derecha, bg=BG_MAIN)
+    fila.pack(side=BOTTOM, fill=X, pady=(10, 0))
+    outer_maniobra, panel_maniobra = crear_modulo_hud(fila, "Maniobres", HUD_RED)
+    outer_maniobra.pack(side=RIGHT, fill=Y)
+    altitud_texto, estadoAltitud = crear_campo_envio(
+        panel_maniobra, "Nova altitud (km)", EnviarAltitud,
+        f"Demanat: {altitud_pedida:.0f} km (entre {ALTITUD_MIN_KM:.0f} i {ALTITUD_MAX_KM:.0f})"
     )
-    info_orbita.pack(side=BOTTOM, fill=X)
+    crear_boton_hud(panel_maniobra, "Esquivar deixalla", Esquivar, accent="red", font_size=12).pack(
+        fill=X, side=BOTTOM, pady=(6, 0), ipady=3)
 
-    globo = GloboTierra(ventana_orbita)
-    globo.pack(fill=BOTH, expand=True)
-    refrescar_grafica_orbita()
+    outer_vuelo, panel_vuelo = crear_modulo_hud(fila, "Dades de vol")
+    outer_vuelo.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 10))
+    panel_vuelo.columnconfigure(1, weight=1)
+    for k, nombre in enumerate(("Altitud", "Velocitat", "Una volta", "A sobre de", "Llum", "Proper pas", "Hora simulada")):
+        Label(panel_vuelo, text=nombre, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 10)).grid(
+            row=k, column=0, sticky="w", padx=(0, 10))
+        datos_vuelo[nombre] = Label(panel_vuelo, text="--", width=30, bg=BG_PANEL, fg=FG_PRIMARY,
+                                    font=(FONT_HUD, 10, "bold"), anchor="w")
+        datos_vuelo[nombre].grid(row=k, column=1, sticky="ew")
+
+    outer_mapa, panel_mapa = crear_modulo_hud(derecha, "Mapa de seguiment")
+    outer_mapa.pack(fill=BOTH, expand=True)
+    mapa = MapaTierra(panel_mapa, orbita, texturas)
+    mapa.pack(fill=BOTH, expand=True)
+
+    ventana_orbita.update_idletasks()
+    refrescar_ventana_orbita()
 
 
-def refrescar_grafica_orbita():
-    """Torna a dibuixar el globus i actualitza les dades de vol, si la finestra és oberta.
+def refrescar_ventana_orbita():
+    """Torna a dibuixar el globus i el mapa i actualitza les dades de vol, si la finestra és oberta.
 
     Paràmetres: cap
     Retorna: res
     """
+    global proximo, ultimo_calculo_paso, ultimo_dibujo_orbita
     if ventana_orbita is None or not ventana_orbita.winfo_exists():
         return
+    t = time.time()
+    ultimo_dibujo_orbita = t
     globo.pedir_dibujo()
-    if not orbita_x:
+    mapa.dibujar()
+    datos_vuelo["Hora simulada"].config(text=datetime.fromtimestamp(tiempo_simulado(t)).strftime("%d/%m/%Y  %H:%M"))
+    ahora = orbita.actual(t)
+    if ahora is None:
+        datos_vuelo["Altitud"].config(text="Esperant el satèl·lit...")
         return
 
-    # Dades de vol calculades a partir de la posició (x, y, z)
-    x, y, z = orbita_x[-1], orbita_y[-1], orbita_z[-1]
-    dist = math.sqrt(x ** 2 + y ** 2 + z ** 2)
-    if dist > 0:
-        altitud_km = (dist - R_EARTH) / 1000.0
-        latitud = math.degrees(math.asin(max(-1.0, min(1.0, z / dist))))
-        velocitat_kms = math.sqrt(G_GRAV * M_EARTH / dist) / 1000.0
-        info_orbita.config(text=f"Altitud: {altitud_km:.0f} km      Latitud: {latitud:+.1f}°      Velocitat: {velocitat_kms:.2f} km/s")
+    posicion, hora = ahora
+    radio = math.dist(posicion, (0, 0, 0))
+    latitud, longitud = latitud_longitud(a_bordo_de_la_tierra(posicion, hora))
+    maniobra = "  (maniobrant)" if orbita.maniobrando(t) else ""
+    datos_vuelo["Altitud"].config(text=f"{orbita.altitud_km():.0f} km{maniobra}", fg=HUD_YELLOW if maniobra else FG_PRIMARY)
+    datos_vuelo["Velocitat"].config(text=f"{velocidad(radio) / 1000:.2f} km/s")
+    datos_vuelo["Una volta"].config(text=f"{periodo(radio) / 60:.1f} min  ({periodo(radio) / ACELERACION:.0f} s accelerat)")
+    datos_vuelo["A sobre de"].config(
+        text=f"{abs(latitud):.0f}° {'N' if latitud >= 0 else 'S'}   {abs(longitud):.0f}° {'E' if longitud >= 0 else 'O'}")
+    if en_sombra(posicion, direccion_sol(hora)):
+        datos_vuelo["Llum"].config(text="A l'ombra de la Terra", fg=FG_MUTED)
+    else:
+        datos_vuelo["Llum"].config(text="Al sol", fg=HUD_YELLOW)
+
+    if t - ultimo_calculo_paso > 0.5:
+        ultimo_calculo_paso = t
+        proximo = proximo_paso(posicion, hora)
+    if hora < t:
+        texto, color = "Sense posició recent", FG_MUTED
+    elif proximo is None:
+        texto, color = "Cap en 24 hores", FG_PRIMARY
+    elif proximo[0] == 0:
+        texto, color = f"Ara! A {max(0, elevacion(posicion, hora)):.0f}° sobre l'horitzó", HUD_YELLOW
+    else:
+        texto, color = f"D'aquí {proximo[0]:.0f} s  (fins a {proximo[1]:.0f}° d'alçada)", FG_PRIMARY
+    datos_vuelo["Proper pas"].config(text=texto, fg=color)
 
 
 # --- COMPONENTS REUTILITZABLES ---
@@ -948,6 +883,12 @@ class PantallaAlarma:
             bg=FG_PRIMARY, fg=ALARMA_OSCURO, activebackground=HUD_YELLOW, activeforeground=ALARMA_OSCURO,
             font=(FONT_HUD, 16, "bold"), relief="flat", padx=30, pady=8
         )
+        self.boton_esquivar = Button(
+            self.lienzo, text="Esquivar-la", command=self.esquivar, cursor="hand2",
+            bg=HUD_YELLOW, fg=ALARMA_OSCURO, activebackground=FG_PRIMARY, activeforeground=ALARMA_OSCURO,
+            font=(FONT_HUD, 16, "bold"), relief="flat", padx=30, pady=8
+        )
+        self.mensaje_resuelto = ""  # Què diu la pantalla verda
         self.lienzo.bind("<Return>", lambda e: self.aceptar())
         self.cabecera = cabecera
         self.franja = Canvas(cabecera, height=40, bg=HUD_RED, highlightthickness=0, cursor="hand2")
@@ -965,7 +906,12 @@ class PantallaAlarma:
         self.lienzo.place(x=0, y=0, relwidth=1, relheight=1)
         self.lienzo.tk.call("raise", self.lienzo._w)     # En un Canvas, lift() només mou els dibuixos
         self.ventana.lift()                              # Davant de la finestra de l'òrbita
-        self.boton.place(relx=0.5, rely=0.875, anchor=CENTER)
+        if problema[0] == "deixalla":                    # Aquest problema es pot resoldre des d'aquí
+            self.boton.place(relx=0.6, rely=0.875, anchor=CENTER)
+            self.boton_esquivar.place(relx=0.4, rely=0.875, anchor=CENTER)
+        else:
+            self.boton.place(relx=0.5, rely=0.875, anchor=CENTER)
+            self.boton_esquivar.place_forget()
         self.lienzo.focus_set()
         sonar_sirena()
 
@@ -982,15 +928,25 @@ class PantallaAlarma:
         self.lienzo.place_forget()
         self.ventana.focus_set()
 
-    def resolver(self):
-        """Canvia l'alarma pel missatge verd, que es tanca sol al cap d'uns segons.
+    def esquivar(self):
+        """Botó Esquivar-la: fa la maniobra d'evasió i ensenya la pantalla verda.
 
         Paràmetres: cap
         Retorna: res
         """
+        self.resolver(Esquivar())
+
+    def resolver(self, mensaje="El satèl·lit torna a funcionar amb normalitat."):
+        """Canvia l'alarma pel missatge verd, que es tanca sol al cap d'uns segons.
+
+        Paràmetres: mensaje = explicació que surt a sota del títol
+        Retorna: res
+        """
         self.resuelto = True
+        self.mensaje_resuelto = mensaje
         self.inicio = time.time()
         self.boton.place_forget()
+        self.boton_esquivar.place_forget()
 
     def actualizar_franja(self, texto):
         """Mostra o amaga la franja vermella de dalt.
@@ -1056,7 +1012,8 @@ class PantallaAlarma:
                                  fill=HUD_YELLOW, outline="")
 
         c.create_oval(cx - 105, cy - 105, cx + 105, cy + 105, fill=ALARMA_OSCURO, outline=HUD_RED, width=5)
-        {"temperatura": self._termometro, "sensor": self._cable, "enlace": self._satelite}[dibujo](c, cx, cy, t)
+        {"temperatura": self._termometro, "sensor": self._cable, "enlace": self._satelite,
+         "deixalla": self._deixalla}[dibujo](c, cx, cy, t)
 
         c.create_text(cx, h * 0.57, text="ALERTA", fill=HUD_YELLOW, font=(FONT_HUD, 20, "bold"))
         c.create_text(cx, h * 0.65, text=titulo, fill=FG_PRIMARY, font=(FONT_HUD, 38, "bold"), width=w * 0.92, justify=CENTER)
@@ -1076,7 +1033,7 @@ class PantallaAlarma:
                       capstyle=ROUND, joinstyle=ROUND)
         c.create_text(cx, h * 0.65, text="Problema resolt!", fill=FG_PRIMARY, font=(FONT_HUD, 38, "bold"))
         c.create_text(cx, h * 0.74, text="Encara queda algun altre problema per revisar." if self.texto_franja
-                      else "El satèl·lit torna a funcionar amb normalitat.", fill=HUD_GREEN, font=(FONT_HUD, 17))
+                      else self.mensaje_resuelto, fill=HUD_GREEN, font=(FONT_HUD, 17))
 
     def _termometro(self, c, x, y, t):
         """Dibuixa un termòmetre que s'omple.
@@ -1092,6 +1049,25 @@ class PantallaAlarma:
         c.create_oval(x - 23, y + 25, x + 23, y + 71, fill=HUD_RED, outline="")
         for k in range(4):
             c.create_line(x + 24, y - 55 + k * 22, x + 38, y - 55 + k * 22, fill=FG_PRIMARY, width=3)
+
+    def _deixalla(self, c, x, y, t):
+        """Dibuixa trossos de ferralla que s'acosten al satèl·lit.
+
+        Paràmetres: c = Canvas, x i y = centre, t = segons des que s'ha obert l'alarma
+        Retorna: res
+        """
+        dibujar_satelite(c, x - 28, y + 28, 0.95)
+        for k, (dx, dy, medida) in enumerate(((0, 0, 17), (34, 14, 9), (10, -26, 8))):
+            f = (t * 0.45 + 0.04 * k) % 1                       # 0 = lluny, 1 = a tocar del satèl·lit
+            px, py = x + 70 - 62 * f + dx * 0.6, y - 60 + 52 * f + dy * 0.6
+            for cola in (14, 26):
+                c.create_line(px + cola, py - cola, px + cola + 9, py - cola - 9, fill=HUD_YELLOW, width=3)
+            puntos = []
+            for v in range(7):
+                a = v * 2 * math.pi / 7 + t * (1.5 + k)
+                radio = medida * (0.7 + 0.3 * (v % 2))
+                puntos += [px + radio * math.cos(a), py + radio * math.sin(a)]
+            c.create_polygon(*puntos, fill="#94A3B8", outline=FG_PRIMARY)
 
     def _cable(self, c, x, y, t):
         """Dibuixa un cable desendollat amb espurnes.
@@ -1126,37 +1102,6 @@ class PantallaAlarma:
                          outline=HUD_YELLOW if visible else "#6B2A35")
         c.create_line(x - 24, y + 34, x + 24, y + 82, fill=HUD_RED, width=8, capstyle=ROUND)
         c.create_line(x + 24, y + 34, x - 24, y + 82, fill=HUD_RED, width=8, capstyle=ROUND)
-
-
-def mezclar(color_a, color_b, f):
-    """Barreja dos colors.
-
-    Paràmetres: color_a i color_b = colors "#rrggbb", f = proporció de color_b (0 a 1)
-    Retorna: el color barrejat "#rrggbb"
-    """
-    canales = []
-    for k in (1, 3, 5):
-        a, b = int(color_a[k:k + 2], 16), int(color_b[k:k + 2], 16)
-        canales.append(int(a + (b - a) * f))
-    return "#{:02x}{:02x}{:02x}".format(*canales)
-
-
-def dibujar_satelite(c, x, y, escala, etiqueta="satelite"):
-    """Dibuixa un satèl·lit petit amb dos panells solars.
-
-    Paràmetres: c = Canvas, x i y = centre, escala = mida, etiqueta = tag dels dibuixos
-    Retorna: res
-    """
-    e = escala
-    c.create_line(x - 48 * e, y, x + 48 * e, y, fill=FG_MUTED, width=2 * e, tags=etiqueta)
-    for lado in (-1, 1):
-        for k in range(3):
-            x0 = x + lado * (18 + k * 11) * e
-            c.create_rectangle(x0, y - 11 * e, x0 + lado * 9 * e, y + 11 * e, fill="#3A7BFF", outline=HUD_CYAN, tags=etiqueta)
-    c.create_rectangle(x - 13 * e, y - 13 * e, x + 13 * e, y + 13 * e, fill=HUD_YELLOW, outline="", tags=etiqueta)
-    c.create_oval(x - 6 * e, y - 6 * e, x + 6 * e, y + 6 * e, fill=BG_MAIN, outline=FG_PRIMARY, tags=etiqueta)
-    c.create_line(x, y - 13 * e, x, y - 22 * e, fill=FG_PRIMARY, width=2, tags=etiqueta)
-    c.create_oval(x - 3 * e, y - 26 * e, x + 3 * e, y - 20 * e, fill=HUD_RED, outline="", tags=etiqueta)
 
 
 def preparar_sirena():
@@ -1220,6 +1165,10 @@ def problemas_actuales():
         return [("enlace", "enlace", "Hem perdut el satèl·lit!", "Fa estona que no arriba cap senyal.",
                  "Comprova que tingui corrent i que les antenes estiguin ben posades.")]
     lista = []
+    if time.time() - ultimo_peligro < DURADA_PERILL_S and not en_pausa:
+        lista.append(("deixalla", "deixalla", "Perill de xoc!",
+                      f"El radar veu un objecte a només {distancia_peligro:.1f} cm. Podria ser una deixalla espacial.",
+                      "Prem «Esquivar-la» i el satèl·lit canviarà d'òrbita per apartar-se'n."))
     if time.time() - ultima_alarma_temp < max(DURADA_ALARMA_S, 4 * freq_actual_s):
         lista.append(("temperatura", "temperatura", "Massa calor al satèl·lit!",
                       f"La mitjana de temperatura ha superat els {limit_actual_c:.1f} °C tres vegades seguides.",
@@ -1442,7 +1391,7 @@ radarAutoButton, radarJoystickButton = crear_pareja_botones(
 estadoRadar = Label(panel_controles, text="El radar es mou sol d'un costat a l'altre", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9))
 estadoRadar.pack(anchor="w")
 
-orbitaButton = crear_boton_hud(panel_controles, "Veure l'òrbita en 3D", abrir_ventana_orbita, accent="red", font_size=12)
+orbitaButton = crear_boton_hud(panel_controles, "Seguiment de l'òrbita en 3D", abrir_ventana_orbita, accent="red", font_size=12)
 orbitaButton.pack(fill=X, side=BOTTOM, pady=(4, 0), ipady=2)
 
 
@@ -1661,6 +1610,8 @@ entry_obs = Entry(
 entry_obs.pack(side=LEFT, fill=X, expand=True, padx=8, ipady=3)
 entry_obs.bind("<Return>", lambda e: guardar_observacion())
 crear_boton_hud(frame_top_ev, "Desar", guardar_observacion, font_size=9).pack(side=LEFT, padx=(0, 15), ipady=2)
+informeButton = crear_boton_hud(frame_top_ev, "Informe PDF", CrearInforme, font_size=9)
+informeButton.pack(side=RIGHT, padx=(15, 0), ipadx=6, ipady=2)
 
 Label(frame_top_ev, text="Mostra:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=LEFT)
 filtro_tipo = StringVar(value="Tot")
@@ -1706,7 +1657,7 @@ actualizar_vista_eventos()
 
 
 # --- 5. CONTROL PER VEU ---
-AYUDA_VOZ = "Prem el micròfon i digues, per exemple:\n«temperatura trenta»\n«òrbita cada quatre segons»\n«pausa»  ·  «continua»  ·  «joystick»"
+AYUDA_VOZ = "Prem el micròfon i digues, per exemple:\n«temperatura trenta»\n«òrbita cada quatre segons»\n«pausa»  ·  «esquiva»  ·  «informe»"
 MICRO_PX = 92              # Mida del botó del micròfon
 
 escucha = Escucha(lambda estado, dato: datos_grafica.put(("voz", estado, dato)))
@@ -1756,7 +1707,9 @@ def ejecutar_orden_voz(orden, valor):
         return f"{nombre}\n{etiqueta.cget('text')}", correcto
 
     acciones = {
-        "ver_orbita": (abrir_ventana_orbita, "Obrint l'òrbita en 3D"),
+        "ver_orbita": (abrir_ventana_orbita, "Obrint el seguiment de l'òrbita"),
+        "esquivar": (Esquivar, "Maniobra d'evasió en marxa"),
+        "informe": (CrearInforme, "Creant l'informe de missió"),
         "parar": (Parar, "Satèl·lit en pausa"),
         "continuar": (Reanudar, "El satèl·lit continua enviant dades"),
         "empezar": (Iniciar, "Comencem a rebre dades"),
@@ -1874,9 +1827,8 @@ def actualizar_grafica():
     Paràmetres: cap
     Retorna: res
     """
-    global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_orbita, ultima_alarma_temp
+    global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_alarma_temp
     actualizado_dht = False
-    actualizado_orbita = False
 
     while not datos_grafica.empty():
         dato = datos_grafica.get()
@@ -1903,18 +1855,13 @@ def actualizar_grafica():
 
         elif dato[0] == "radar":
             actualizar_radar(dato[1], dato[2])
+            vigilar_deixalles(dato[2])
 
         elif dato[0] == "orbita":
-            # Si fa estona que no arriba cap posició (pausa o enllaç perdut), el satèl·lit ha seguit
-            # orbitant: deixem un forat (NaN) perquè el rastre salti i no travessi la Terra en línia recta
-            if orbita_x and time.time() - ultima_orbita > freq_orbita_s + SALT_ORBITA_S:
-                for eje in (orbita_x, orbita_y, orbita_z):
-                    eje.append(math.nan)
-            ultima_orbita = time.time()
-            orbita_x.append(dato[1])
-            orbita_y.append(dato[2])
-            orbita_z.append(dato[3])
-            actualizado_orbita = True
+            orbita.nueva(*dato[1:])
+
+        elif dato[0] == "informe":
+            informe_acabado(dato[1], dato[2])
 
         elif dato[0] == "voz":
             actualizar_voz(dato[1], dato[2])
@@ -1934,8 +1881,8 @@ def actualizar_grafica():
 
         canvas.draw_idle()
 
-    if actualizado_orbita:
-        refrescar_grafica_orbita()
+    if time.time() - ultimo_dibujo_orbita >= 0.1:      # 10 cops per segon: el satèl·lit es mou amb suavitat
+        refrescar_ventana_orbita()
 
     if refrescar_eventos:
         refrescar_eventos = False

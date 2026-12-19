@@ -52,6 +52,9 @@ TEMPERATURA = {"temperatura", "límit", "graus"}
 ORBITA = {"òrbita", "orbital", "posició"}
 JOYSTICK = {"joystick", "palanca"}
 AUTOMATICO = {"automàtic", "automàtica"}
+ESQUIVAR = {"esquiva", "esquivar", "maniobra"}
+MAPA = {"mapa"}
+INFORME = {"informe"}
 OTRAS = {"humitat", "cada", "segons", "segon", "radar", "mitjana", "terra", "satèl·lit", "coma", "punt", "i",
          "mig", "menys", "màxima", "a", "de", "el", "la", "al", "amb", "posa", "mostra", "vull", "canvia", "que",
          "sigui", "fins", "hola"}
@@ -63,7 +66,7 @@ def vocabulario():
     Paràmetres: cap
     Retorna: llista de paraules. "[unk]" és qualsevol altra paraula
     """
-    claves = PARAR | CONTINUAR | EMPEZAR | TEMPERATURA | ORBITA | JOYSTICK | AUTOMATICO | OTRAS
+    claves = PARAR | CONTINUAR | EMPEZAR | TEMPERATURA | ORBITA | JOYSTICK | AUTOMATICO | ESQUIVAR | MAPA | INFORME | OTRAS
     return sorted((claves | set(NUMEROS)) - {"u", "una"}) + ["[unk]"]     # Massa curtes: surten per error
 
 
@@ -126,7 +129,7 @@ def interpretar(texto):
     Paràmetres: texto = frase reconeguda, p. ex. "posa la temperatura a trenta graus"
     Retorna: (ordre, valor) o None si no s'entén. L'ordre és "limite", "frecuencia", "frecuencia_orbita"
              (aquestes tres amb un número), "ver_orbita", "parar", "continuar", "empezar", "radar_auto",
-             "radar_joystick", "media_tierra" o "media_satelite" (valor None)
+             "radar_joystick", "media_tierra", "media_satelite", "esquivar" o "informe" (valor None)
     """
     palabras = texto.lower().replace("'", " ").split()
     for k in range(len(palabras) - 1):               # "temperatura" dita de pressa s'entén "atura"
@@ -161,7 +164,11 @@ def interpretar(texto):
         return "radar_joystick", None
     if dichas & AUTOMATICO:
         return "radar_auto", None
-    if dichas & ORBITA:
+    if dichas & ESQUIVAR:
+        return "esquivar", None
+    if dichas & INFORME:
+        return "informe", None
+    if dichas & (ORBITA | MAPA):
         return "ver_orbita", None
     if dichas & PARAR:
         return "parar", None

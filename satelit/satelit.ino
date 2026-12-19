@@ -35,6 +35,7 @@
 //          8 = interval de temp/humitat      A = desenes de ms
 //          9 = radar en escombrat automàtic  10 = radar a un angle fix, A = graus
 //         11 = interval de l'òrbita          A = desenes de ms
+//         12 = maniobra d'òrbita             A = nova altitud en km
 //
 //  TORNS: el LoRa no pot emetre i rebre alhora. El satèl·lit envia un paquet i calla; Terra respon
 //  sempre amb una ordre, i quan el satèl·lit la rep torna a emetre. Si no li arriba, ho fa sol al
@@ -103,6 +104,7 @@ const uint8_t ORD_FREQUENCIA = 8;   // Dada A = interval en desenes de milisegon
 const uint8_t ORD_RASTREIG = 9;
 const uint8_t ORD_ANGLE = 10;       // Dada A = angle en graus
 const uint8_t ORD_FREQ_ORBITA = 11; // Dada A = interval en desenes de milisegons
+const uint8_t ORD_ALTITUD = 12;     // Dada A = altitud de l'òrbita en km
 
 const uint8_t SENSOR_DHT = 0b01;    // Bits de l'estat dels sensors (dada A del heartbeat)
 const uint8_t SENSOR_US = 0b10;
@@ -188,10 +190,17 @@ unsigned long fiFinestraRX = 0;     // Fins a quan NO podem emetre (estem escolt
 // --- Simulador orbital ---
 const float G = 6.67430e-11;                          // Constant gravitacional (m^3 kg^-1 s^-2)
 const float M = 5.97219e24;                           // Massa de la Terra (kg)
-const float R_ORBITA = 6371000.0 + 400000.0;          // Radi de la Terra + altitud del satèl·lit (metres)
+const float RADI_TERRA_KM = 6371.0;                   // Radi de la Terra (km)
+const float ALTITUD_MIN = 300.0;                      // Altituds que s'accepten en una maniobra (km)
+const float ALTITUD_MAX = 2000.0;
+const float PAS_ALTITUD = 2.0;                        // km que puja o baixa cada 100 ms durant una maniobra
+const unsigned long INTERVAL_FISICA = 100;            // L'òrbita es calcula cada 100 ms
 const float INCLINACIO_ORBITA = 51.6 * PI / 180.0;    // Inclinació (51.6 graus, com l'ISS)
 const float TIME_COMPRESSION = 90.0;                  // El temps orbital va 90 vegades més ràpid (una volta cada ~62 s)
-float periodeOrbital = 0;                             // Període orbital real (segons)
+float altitudKm = 400.0;                              // Altitud d'ara mateix (km)
+float altitudObjectiu = 400.0;                        // Altitud on s'ha d'arribar (la canvia una maniobra)
+float faseOrbital = 0;                                // Angle recorregut dins l'òrbita (0 a 2*PI)
+unsigned long ultimaFisica = 0;                       // millis() de l'últim càlcul de l'òrbita
 unsigned long properaOrbita = 0;                      // Quan toca enviar la posició (millis)
 
 // --- Recepció d'ordres byte a byte ---
@@ -375,13 +384,29 @@ uint8_t enviaLotRadar() {
   return n;
 }
 
-// Calcula on és ara el satèl·lit i ho envia. Retorna els bytes enviats.
-// La posició depèn només del temps: en pausa no s'envia res, però el satèl·lit continua
-// orbitant i, en reprendre, apareix allà on és de veritat.
+// Fa avançar el satèl·lit per la seva òrbita i, si hi ha una maniobra, el puja o el baixa a poc a poc.
+// També s'executa en pausa: no s'envia res, però el satèl·lit continua orbitant i, en reprendre,
+// apareix allà on és de veritat.
+// Paràmetres: ara = millis() actual
+void actualitzaOrbita(unsigned long ara) {
+  if (ara - ultimaFisica < INTERVAL_FISICA) return;
+  float segons = (ara - ultimaFisica) / 1000.0 * TIME_COMPRESSION;
+  ultimaFisica = ara;
+
+  if (altitudKm < altitudObjectiu) altitudKm = min(altitudKm + PAS_ALTITUD, altitudObjectiu);
+  else if (altitudKm > altitudObjectiu) altitudKm = max(altitudKm - PAS_ALTITUD, altitudObjectiu);
+
+  // Tercera llei de Kepler: com més amunt, més lent. El període és 2*PI*r*sqrt(r/GM), o sigui que
+  // en aquests segons avança segons/(r*sqrt(r/GM)) radians. Escrit així no se surt del rang dels float.
+  float radi = (RADI_TERRA_KM + altitudKm) * 1000.0;
+  faseOrbital += segons / (radi * sqrt(radi / G / M));
+  if (faseOrbital >= 2.0 * PI) faseOrbital -= 2.0 * PI;
+}
+
+// Envia on és ara el satèl·lit. Retorna els bytes enviats
 uint8_t enviaOrbita() {
-  float temps = (millis() / 1000.0) * TIME_COMPRESSION;
-  float angle = 2.0 * PI * fmod(temps, periodeOrbital) / periodeOrbital;
-  float radiKm = R_ORBITA / 1000.0;
+  float angle = faseOrbital;
+  float radiKm = RADI_TERRA_KM + altitudKm;
   int16_t pos[3];
   pos[0] = (int16_t)round(radiKm * cos(angle));
   pos[1] = (int16_t)round(radiKm * sin(angle) * cos(INCLINACIO_ORBITA));
@@ -488,6 +513,9 @@ void executaOrdre(uint8_t b1, uint8_t b2, uint8_t b3) {
       intervalOrbita = nou;
       properaOrbita = millis();
     }
+  }
+  else if (id == ORD_ALTITUD) {
+    if (valor >= ALTITUD_MIN && valor <= ALTITUD_MAX) altitudObjectiu = valor;
   }
   else if (id == ORD_RASTREIG) {
     modoRastreo = true;
@@ -674,9 +702,6 @@ void setup() {
 
   randomSeed(analogRead(A0));
 
-  // Tercera llei de Kepler. Escrita amb r*r*r en passos perquè no se surti del rang dels float
-  periodeOrbital = 2.0 * PI * sqrt(R_ORBITA / G * R_ORBITA / M * R_ORBITA);
-
   pinMode(ledEnviamentPin, OUTPUT);
   pinMode(ledErrorPin, OUTPUT);
 
@@ -702,6 +727,7 @@ void loop() {
   // 2. Sensors i moviment (només quan l'enviament de dades està actiu)
   gestionaUltrasons(ara);   // Sempre s'executa: acaba el mesurament que tingui a mitges encara que Terra hagi pausat
   gestionaServo(ara);
+  actualitzaOrbita(ara);
   if (enviarDatos) {
 
     // Mostra de radar (angle + distància) a mig cicle
