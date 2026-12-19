@@ -49,14 +49,12 @@
 //    0xAA | 11000000 | x (2 bytes) | y (2 bytes) | z (2 bytes) | checksum
 //    x, y, z en quilòmetres, enters amb signe, primer el byte alt
 // ---------------------------------------------------------------------
-//  ALIMENTACIÓ DEL SERVO (per evitar que la placa es reiniciï)
-//    El servo fa pics de corrent que fan caure els 5 V de l'Arduino.
-//    Es soluciona amb UNA SOLA placa Arduino:
-//      - El fil vermell del servo va a una font externa de 5 V (4 piles AA,
-//        powerbank o mòdul d'alimentació de protoboard), NO al pin 5V de l'Arduino.
-//      - El GND de la font, el del servo i el GND de l'Arduino s'uneixen (massa comuna).
-//      - Un condensador de 470-1000 uF entre 5 V i GND, a prop del servo.
-//      - El fil de senyal del servo va al pin 12.
+//  ALIMENTACIÓ DEL SERVO
+//    El servo va connectat a aquesta mateixa placa: vermell a 5V, marró a GND i senyal al pin 12.
+//    Quan arrenca o canvia de sentit fa pics de corrent que fan baixar els 5 V. Si la placa es
+//    reinicia (l'òrbita torna a començar i el servo salta a 90 graus):
+//      - Posar un condensador de 470-1000 uF entre 5V i GND, a prop del servo.
+//      - O alimentar-lo amb una font externa de 5 V, amb el GND unit al de l'Arduino.
 // =====================================================================
 
 #include <SoftwareSerial.h>

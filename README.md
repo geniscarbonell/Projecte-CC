@@ -19,7 +19,7 @@
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
 | **Satèl·lit** | És l'encarregat de captar les dades de l'entorn i transmetre-les a l'estació terra:<br><br>**Monitoratge ambiental<br>Detecció d'objectes<br>Gestió d'alarmes<br>Càlcul de l'òrbita<br>Càlcul de mitjanes<br>Comunicació per ràdio LoRa**.|<img width="1100" height="600" alt="Satélite dorado sobre la Tierra" src="https://github.com/user-attachments/assets/60074559-ec5d-4c24-8798-4f2ccc271499" />|
-| **Estació de terra** | Un Arduino Mega que rep la ràdio i llegeix el joystick, i un programa en Python que s'encarrega de processar i representar la informació enviada pel satèl·lit:<br><br>**Interpretació de dades<br>Visualització temperatura i humitat<br>Radar ultrasònic<br>Control recepció de dades<br>Càlcul de mitjanes<br>Detecció d'errors de comunicació<br>Visualització 3D de l'òrbita<br>Control del radar amb joystick<br>Registre d'esdeveniments**| <img width="1672" height="941" alt="Centro de Control Terra en Órbita" src="https://github.com/user-attachments/assets/eb3526d0-1ec6-475e-bf35-f39ca30fdd2a" /> |
+| **Estació de terra** | Una placa Arduino que rep la ràdio i llegeix el joystick, i un programa en Python que s'encarrega de processar i representar la informació enviada pel satèl·lit:<br><br>**Interpretació de dades<br>Visualització temperatura i humitat<br>Radar ultrasònic<br>Control recepció de dades<br>Càlcul de mitjanes<br>Detecció d'errors de comunicació<br>Visualització 3D de l'òrbita<br>Control del radar amb joystick<br>Registre d'esdeveniments**| <img width="1672" height="941" alt="Centro de Control Terra en Órbita" src="https://github.com/user-attachments/assets/eb3526d0-1ec6-475e-bf35-f39ca30fdd2a" /> |
 
 ## ⚙️ 4. Components i tecnologies
 
@@ -27,8 +27,7 @@
 
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
-| Arduino Uno | Unitat de control del satèl·lit |<img width="293" height="144" alt="2075382-501" src="https://github.com/user-attachments/assets/618b66cf-6899-406b-8cba-d98dabb01868" />|
-| Arduino Mega 2560 | Unitat de control de l'estació de terra | |
+| 2 plaques Arduino | Una controla el satèl·lit i l'altra, l'estació de terra |<img width="293" height="144" alt="2075382-501" src="https://github.com/user-attachments/assets/618b66cf-6899-406b-8cba-d98dabb01868" />|
 | 2 mòduls LoRa SX1276 (433 MHz) amb antena | Enllaç de ràdio entre el satèl·lit i la terra | |
 | Sensor DHT11 | Mesura de temperatura i humitat |<img width="293" height="144" alt="image-7-696x392" src="https://github.com/user-attachments/assets/29a9582b-3258-46fa-8110-05eb7fc46e47" />|
 | Sensor ultrasònic | Mesura de distància |<img width="293" height="144" alt="Sensor ultrasónico HC-SR04 azul" src="https://github.com/user-attachments/assets/c123a711-63c6-4fa0-bcd5-6e2f57f6579a" />|
@@ -36,22 +35,21 @@
 | LEDs | Senyalització de l'estat del sistema|<img width="293" height="144" alt="0010947_diodo-led-en-5-colores-5-y-3mm-100uds_600" src="https://github.com/user-attachments/assets/1e3dab5a-3ca7-4a86-b347-fd9359e3a29d" />|
 | Buzzer | Senyalització acústica d'alarma |<img width="293" height="240" alt="618UbjGY7UL" src="https://github.com/user-attachments/assets/cf838c99-16e6-42a3-8b10-a962c568987b" />|
 | Joystick | Control manual de l'angle del radar | |
-| Segona placa Arduino Uno | Només alimenta el servomotor a 5 V, perquè els seus pics de corrent no reiniciïn el satèl·lit | |
 
 ### Connexions
 
-**Satèl·lit (Arduino Uno)**
+**Satèl·lit**
 
 | Element | Pin |
 | :--- | :--- |
 | LoRa TX / RX | 10 / 11 |
 | DHT11 | 2 |
 | Ultrasons TRIG / ECHO | 9 / 8 |
-| Servomotor (senyal) | 12 |
+| Servomotor (senyal / alimentació) | 12 / 5V i GND |
 | LED d'enviament | 7 |
 | LED d'error dels sensors | 4 |
 
-**Estació de terra (Arduino Mega)**
+**Estació de terra**
 
 | Element | Pin |
 | :--- | :--- |
@@ -61,7 +59,7 @@
 | Buzzer | 9 |
 | Joystick VRx / VRy / SW | A0 / A2 / A1 |
 
-> ⚠️ El servomotor s'alimenta a part, però el seu **GND ha d'estar unit amb el GND de l'Arduino del satèl·lit**.
+> ⚠️ El servomotor s'alimenta des de la placa del satèl·lit. Si els seus pics de corrent la reinicien, cal posar un condensador de 470-1000 µF entre 5V i GND, a prop del servo, o alimentar-lo amb una font de 5 V a part **amb el GND unit al de la placa**.
 
 ## 🚨 5. Funcionalitats implementades
 ### 1.Monitoratge ambiental🌍
@@ -146,14 +144,14 @@ El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-l
 ## Com executar-ho
 
 1. Configura els dos mòduls LoRa amb els mateixos paràmetres (freqüència, velocitat...) i el port sèrie a 9600 bps
-2. Carrega `satelit/satelit.ino` a l'Arduino Uno del satèl·lit
-3. Carrega `estacio_terra/estacio_terra.ino` a l'Arduino Mega de terra
-4. Comprova a l'Arduino IDE el port COM de l'Arduino de terra
+2. Carrega `satelit/satelit.ino` a la placa del satèl·lit
+3. Carrega `estacio_terra/estacio_terra.ino` a la placa de l'estació de terra
+4. Comprova a l'Arduino IDE el port COM de la placa de terra
 5. Modifica la variable `device` a `estacio_Terra.py` amb aquest port
 6. Tanca el Monitor Sèrie de l'Arduino IDE (si no, el port estarà ocupat)
-7. Executa l'estació de terra i prem **INICIAR TELEMETRIA**:
+7. Executa l'estació de terra i prem **Començar**:
 ```
    python estacio_Terra.py
 ```
 
-> Els dos `.ino` han de ser de la mateixa versió: si canvies el format de les trames, torna a carregar les dues plaques.
+> Els dos `.ino` han de ser de la mateixa versió: si canvies el format de les trames, torna a carregar la placa del satèl·lit i la de terra.
