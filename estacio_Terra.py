@@ -37,6 +37,9 @@ FONT_HUD = "Consolas"      # Tipografia tècnica monoespaiada
 FREQ_DEFECTE_S = 5.0       # Temperatura/humitat cada 5 s
 FREQ_MIN_S = 2.0           # Mínim 2 s (el DHT11 no pot mesurar més ràpid)
 FREQ_MAX_S = 60.0          # Màxim 60 s
+FREQ_ORBITA_DEFECTE_S = 2.5    # Posició orbital cada 2,5 s
+FREQ_ORBITA_MIN_S = 1.5    # Mínim 1,5 s (el satèl·lit envia un paquet cada ~1,4 s)
+FREQ_ORBITA_MAX_S = 60.0   # Màxim 60 s
 LIMIT_DEFECTE_C = 30.0     # Límit de temperatura per defecte (a la mitjana)
 
 VIDA_PUNT_RADAR = 9.0      # Segons que un punt del radar es queda a la pantalla
@@ -44,7 +47,12 @@ MAX_PUNTS_RADAR = 20       # Quants punts com a màxim es veuen alhora
 LIMIT_ENLLAC_ACTIU_S = 8.0     # Sense paquets durant 8 s (n'arriba un cada ~1,3 s) amb el satèl·lit actiu = enllaç perdut
 LIMIT_ENLLAC_PAUSA_S = 20.0    # Pausat només envia el heartbeat cada 15 s: 15 s + 5 s de marge
 MAX_PUNTS_ORBITA = 120     # Només es dibuixen els últims 120 punts de l'òrbita (unes 5 voltes)
-SALT_ORBITA_S = 6.5        # Més de 6,5 s sense posició (n'arriba una cada ~2,7 s) = salt al rastre
+SALT_ORBITA_S = 4.0        # Si la posició arriba 4 s més tard del que toca = salt al rastre
+DURADA_ALARMA_S = 20.0     # Segons que l'alarma de temperatura es queda visible a la capçalera
+
+# Estat dels sensors que envia el satèl·lit dins el heartbeat (un bit per sensor)
+SENSOR_DHT = 0b01
+SENSOR_US = 0b10
 
 
 # --- CONNEXIÓ SÈRIE ---
@@ -64,6 +72,9 @@ LOG_FILE = "registro_eventos.txt"   # Fitxer on es guarden els esdeveniments del
 refrescar_eventos = False       # El fil de recepció ho posa a True i el fil principal repinta el registre
 
 # --- ESTAT DE LA TELEMETRIA ---
+freq_orbita_s = FREQ_ORBITA_DEFECTE_S   # Interval de l'òrbita que s'està fent servir
+estado_sensores = 0                 # Últim estat dels sensors rebut (0 = tot bé)
+ultima_alarma_temp = 0.0            # time.time() de l'última alarma de temperatura
 freq_actual_s = FREQ_DEFECTE_S      # Interval de temperatura/humitat que s'està fent servir
 limit_actual_c = LIMIT_DEFECTE_C    # Límit de temperatura que s'està fent servir
 thread_activo = False               # Evita crear dos fils de recepció si es prem INICIAR dues vegades
@@ -93,6 +104,11 @@ ultima_orbita = 0.0         # time.time() de l'última posició rebuda
 
 
 def enviar_serie(comando):
+    """Envia una ordre a l'Arduino de Terra pel port sèrie. Sense port, només la mostra per consola.
+
+    Paràmetres: comando = text de l'ordre acabat en salt de línia, p. ex. "Parar\\n"
+    Retorna: res
+    """
     if ser is not None and ser.is_open:
         try:
             ser.write(comando.encode('utf-8'))
@@ -103,6 +119,11 @@ def enviar_serie(comando):
 
 
 def registrar_evento(tipo, descripcion):
+    """Afegeix un esdeveniment amb data i hora al fitxer de registre.
+
+    Paràmetres: tipo = "Alarma", "Comando" o "Observacio"; descripcion = text
+    Retorna: res
+    """
     global refrescar_eventos
     fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     linea = f"{fecha_hora} | {tipo} | {descripcion}\n"   # introdueix els tres valors separats per barres
@@ -117,6 +138,11 @@ def registrar_evento(tipo, descripcion):
 
 
 def guardar_observacion():
+    """Desa al registre el text que ha escrit l'operador i buida el camp.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     texto = entry_obs.get().strip()
     if texto:
         registrar_evento("Observacio", texto)
@@ -124,6 +150,11 @@ def guardar_observacion():
 
 
 def actualizar_vista_eventos(*args):
+    """Torna a omplir el panell del registre aplicant els filtres de tipus i de data.
+
+    Paràmetres: args = arguments que passa Tkinter (no es fan servir)
+    Retorna: res
+    """
     if "txt_eventos" not in globals():
         return
     filtro_t = filtro_tipo.get()
@@ -154,8 +185,28 @@ def actualizar_vista_eventos(*args):
     txt_eventos.config(state="disabled")
 
 
+def actualizar_sensores(nuevo_estado):
+    """Registra quins sensors han fallat o s'han recuperat des de l'últim estat rebut.
+
+    Paràmetres: nuevo_estado = enter amb un bit per sensor (SENSOR_DHT, SENSOR_US)
+    Retorna: res
+    """
+    global estado_sensores
+    for bit, nombre in ((SENSOR_DHT, "TEMPERATURA/HUMITAT"), (SENSOR_US, "ULTRASONS")):
+        if nuevo_estado & bit and not estado_sensores & bit:
+            registrar_evento("Alarma", f"SENSOR AVARIAT // {nombre}: no respon, revisa les connexions")
+        elif estado_sensores & bit and not nuevo_estado & bit:
+            registrar_evento("Alarma", f"SENSOR RECUPERAT // {nombre}")
+    estado_sensores = nuevo_estado
+
+
 def recepcion():
-    global ultimo_paquete
+    """Fil de recepció: llegeix línies de l'Arduino i posa les dades a la cua de la interfície.
+
+    Paràmetres: cap
+    Retorna: res (només acaba si falla el port sèrie)
+    """
+    global ultimo_paquete, ultima_alarma_temp
     if ser is None:
         return
     try:
@@ -187,9 +238,11 @@ def recepcion():
                     except ValueError:
                         pass
 
-                # Trama 3: Heartbeat (latido) -> format "3:"
+                # Trama 3: Heartbeat (latido) amb l'estat dels sensors -> format "3:0"
                 elif trozos[0] == "3":
                     ultimo_paquete = time.time()
+                    if len(trozos) >= 2 and trozos[1].isdigit():
+                        actualizar_sensores(int(trozos[1]))
 
                 # Trama 4: Mitjana -> format "4:Media:24.50"
                 elif trozos[0] == "4" and len(trozos) >= 3:
@@ -221,6 +274,7 @@ def recepcion():
                 # Alarma de temperatura excesiva desde Arduino/Satélite
                 elif line in ("Límite temperatura", "Limit temperatura"):
                     ultimo_paquete = time.time()
+                    ultima_alarma_temp = time.time()
                     registrar_evento("Alarma", "CRÍTIC // LÍMIT DE TEMPERATURA SUPERAT")
 
             else:
@@ -231,6 +285,11 @@ def recepcion():
 
 
 def Iniciar():
+    """Botó INICIAR: posa en marxa el fil de recepció (una sola vegada).
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global thread_activo, telemetria_iniciada, en_pausa, ultimo_paquete, t_inicio_enlace, enlace_perdido
     telemetria_iniciada = True
     en_pausa = False
@@ -247,6 +306,11 @@ def Iniciar():
 
 
 def Parar():
+    """Botó ATURAR: demana al satèl·lit que deixi d'enviar dades.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global en_pausa
     en_pausa = True
     enviar_serie("Parar\n")
@@ -254,6 +318,11 @@ def Parar():
 
 
 def Reanudar():
+    """Botó REPRENDRE: demana al satèl·lit que torni a enviar dades.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global en_pausa, t_inicio_enlace
     en_pausa = False
     t_inicio_enlace = time.time()   # El silenci de la pausa no compta com a enllaç perdut
@@ -262,16 +331,33 @@ def Reanudar():
 
 
 def TerraCalcul():
+    """Fa que la mitjana de temperatura es calculi a l'estació de Terra.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     enviar_serie("TerraCalcul\n")
+    estadoCalculo.config(text="MITJANA // ES CALCULA A TERRA")
     registrar_evento("Comando", "MODE >> CÀLCUL ESTACIÓ DE TERRA")
 
 
 def SatelitCalcul():
+    """Fa que la mitjana de temperatura es calculi al satèl·lit.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     enviar_serie("SatelitCalcul\n")
+    estadoCalculo.config(text="MITJANA // ES CALCULA AL SATÈL·LIT")
     registrar_evento("Comando", "MODE >> CÀLCUL A BORD (SATÈL·LIT)")
 
 
 def AlternarError():
+    """Activa o desactiva la simulació d'errors de transmissió.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global simulando_error
     simulando_error = not simulando_error
 
@@ -285,55 +371,119 @@ def AlternarError():
         registrar_evento("Comando", "DEBUG >> SIMULACIÓ D'ERRORS DESACTIVADA")
 
 
-def EnviarLimite():
-    global limit_actual_c
-    try:
-        limite = float(limiteTemperatura.get())
-        if not math.isfinite(limite) or limite < 0 or limite > 100:
-            estadoLimite.config(text="ERR // ENTRE 0 I 100 °C", fg=HUD_RED)
-            return
+def leer_numero(variable):
+    """Llegeix un número escrit per l'usuari. Accepta coma o punt decimal.
 
-        enviar_serie(f"LimiteTemperatura:{limite}\n")
-        limit_actual_c = limite
-        estadoLimite.config(text=f"ACTUAL // {limite:.1f} °C", fg=HUD_CYAN)
-        registrar_evento("Comando", f"SET >> LÍMIT TEMPERATURA: {limite} °C")
+    Paràmetres: variable = StringVar del camp de text
+    Retorna: el número (float), o None si el text no és un número vàlid
+    """
+    try:
+        valor = float(variable.get().strip().replace(",", "."))
     except ValueError:
+        return None
+    return valor if math.isfinite(valor) else None
+
+
+def leer_intervalo(variable, etiqueta, minimo, maximo):
+    """Llegeix un interval en segons i, si no és correcte, ho explica a l'etiqueta.
+
+    Paràmetres: variable = StringVar del camp, etiqueta = Label on s'escriu l'error,
+                minimo i maximo = límits permesos en segons
+    Retorna: els segons (float), o None si el valor no és correcte
+    """
+    segons = leer_numero(variable)
+    if segons is None:
+        etiqueta.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
+    elif segons < minimo:
+        etiqueta.config(text=f"ERR // MÍNIM {minimo:.1f} S", fg=HUD_RED)
+    elif segons > maximo:
+        etiqueta.config(text=f"ERR // MÀXIM {maximo:.0f} S", fg=HUD_RED)
+    else:
+        return segons
+    return None
+
+
+def EnviarLimite():
+    """Comprova i envia el límit de temperatura que ha escrit l'usuari.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    global limit_actual_c
+    limite = leer_numero(limiteTemperatura)
+    if limite is None:
         estadoLimite.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
+        return
+    if limite < 0 or limite > 100:
+        estadoLimite.config(text="ERR // ENTRE 0 I 100 °C", fg=HUD_RED)
+        return
+
+    enviar_serie(f"LimiteTemperatura:{limite}\n")
+    limit_actual_c = limite
+    estadoLimite.config(text=f"ACTUAL // {limite:.1f} °C", fg=HUD_CYAN)
+    registrar_evento("Comando", f"SET >> LÍMIT TEMPERATURA: {limite} °C")
 
 
 def EnviarFrecuencia():
-    global freq_actual_s
-    try:
-        segons = float(frecuenciaDatos.get())
-        if not math.isfinite(segons) or segons < FREQ_MIN_S:
-            estadoFrecuencia.config(text=f"ERR // MÍNIM {FREQ_MIN_S:.1f} S", fg=HUD_RED)
-            return
-        if segons > FREQ_MAX_S:
-            estadoFrecuencia.config(text=f"ERR // MÀXIM {FREQ_MAX_S:.0f} S", fg=HUD_RED)
-            return
+    """Comprova i envia cada quants segons es vol la temperatura i la humitat.
 
-        milisegons = int(segons * 1000)
-        enviar_serie(f"Frecuencia:{milisegons}\n")
-        freq_actual_s = segons
-        estadoFrecuencia.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S", fg=HUD_CYAN)
-        registrar_evento("Comando", f"SET >> FREQÜÈNCIA MOSTRATGE: {segons} s")
-    except ValueError:
-        estadoFrecuencia.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
+    Paràmetres: cap
+    Retorna: res
+    """
+    global freq_actual_s
+    segons = leer_intervalo(frecuenciaDatos, estadoFrecuencia, FREQ_MIN_S, FREQ_MAX_S)
+    if segons is None:
+        return
+    enviar_serie(f"Frecuencia:{int(segons * 1000)}\n")
+    freq_actual_s = segons
+    estadoFrecuencia.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S", fg=HUD_CYAN)
+    registrar_evento("Comando", f"SET >> INTERVAL TEMP/HUMITAT: {segons} s")
+
+
+def EnviarFrecuenciaOrbita():
+    """Comprova i envia cada quants segons es vol la posició orbital.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    global freq_orbita_s
+    segons = leer_intervalo(frecuenciaOrbita, estadoFreqOrbita, FREQ_ORBITA_MIN_S, FREQ_ORBITA_MAX_S)
+    if segons is None:
+        return
+    enviar_serie(f"FrecuenciaOrbita:{int(segons * 1000)}\n")
+    freq_orbita_s = segons
+    estadoFreqOrbita.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_ORBITA_MIN_S:.1f} S", fg=HUD_CYAN)
+    registrar_evento("Comando", f"SET >> INTERVAL POSICIÓ ORBITAL: {segons} s")
 
 
 def ActivarRastreo():
+    """Posa el radar en escombratge automàtic.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     enviar_serie("ModoRastreo\n")
     estadoRadar.config(text="ESTAT // ESCOMBRATGE CONTINU", fg=HUD_CYAN)
     registrar_evento("Comando", "RADAR >> MODE ESCOMBRATGE CONTINU")
 
 
 def ActivarJoystick():
+    """Posa el radar sota el control del joystick.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     enviar_serie("ModoJoystick\n")
     estadoRadar.config(text="ESTAT // JOYSTICK (CLIC = 90°)", fg=HUD_RED)
     registrar_evento("Comando", "RADAR >> MODE CONTROL JOYSTICK")
 
 
 def cerrar_programa():
+    """Tanca el port sèrie i la finestra principal.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     if ser is not None and ser.is_open:
         ser.close()
     window.destroy()
@@ -341,6 +491,11 @@ def cerrar_programa():
 
 # --- FINESTRA EMERGENT D'ÒRBITA 3D (HUD STYLE) ---
 def abrir_ventana_orbita():
+    """Obre la finestra 3D de l'òrbita amb la Terra, o la porta al davant si ja és oberta.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global ventana_orbita, canvas_orbita, ax_orbita, plot_orbita, last_point_plot, lim_orbita, info_orbita
 
     # Si ja està oberta, la portem al davant
@@ -354,6 +509,11 @@ def abrir_ventana_orbita():
     ventana_orbita.configure(bg=BG_MAIN)
 
     def cerrar_orbita():
+        """Tanca la finestra de l'òrbita.
+
+        Paràmetres: cap
+        Retorna: res
+        """
         global ventana_orbita
         ventana_orbita.destroy()
         ventana_orbita = None
@@ -437,6 +597,11 @@ def abrir_ventana_orbita():
 
 
 def refrescar_grafica_orbita():
+    """Torna a dibuixar el rastre, la posició actual i les dades de vol.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global lim_orbita
     if ventana_orbita is None or not ventana_orbita.winfo_exists():
         return
@@ -467,6 +632,12 @@ def refrescar_grafica_orbita():
 
 # --- COMPONENTS HUD REUTILITZABLES ---
 def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
+    """Crea un botó amb l'estil de la interfície, que canvia de color en passar-hi el ratolí.
+
+    Paràmetres: parent = marc on va, text = text, command = funció, accent = "cyan" o "red",
+                font_size = mida de la lletra
+    Retorna: el botó (Button)
+    """
     if accent == "red":
         hover_bg = HUD_RED_DARK
         hover_fg = HUD_RED
@@ -498,6 +669,11 @@ def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
 
 
 def crear_modulo_hud(parent, codigo, titulo, linea_roja=False):
+    """Crea un panell amb barra de color i títol.
+
+    Paràmetres: parent = finestra on va, codigo = p. ex. "MOD-01", titulo = text, linea_roja = color de la barra
+    Retorna: (marc exterior, marc interior on es posen els elements)
+    """
     outer = Frame(parent, bg=BG_PANEL, highlightbackground=BORDER_DIM, highlightthickness=1)
 
     accent_bar = Frame(outer, bg=HUD_RED if linea_roja else HUD_CYAN, height=2)
@@ -527,6 +703,30 @@ def crear_modulo_hud(parent, codigo, titulo, linea_roja=False):
     body = Frame(outer, bg=BG_PANEL)
     body.pack(fill=BOTH, expand=True, padx=10, pady=8)
     return outer, body
+
+
+def crear_campo_envio(parent, titulo, valor, comando, estado):
+    """Crea un camp de text amb el seu títol, un botó ENVIAR i una línia d'estat a sota.
+
+    Paràmetres: parent = marc on va, titulo = text de dalt, valor = valor inicial,
+                comando = funció del botó, estado = text inicial de la línia d'estat
+    Retorna: (StringVar del camp, Label d'estat)
+    """
+    Label(parent, text=titulo, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8, "bold")).pack(anchor="w", pady=(2, 1))
+    fila = Frame(parent, bg=BG_PANEL)
+    fila.pack(fill=X, pady=1)
+    variable = StringVar(value=str(valor))
+    entrada = Entry(
+        fila, textvariable=variable, bg=BG_INPUT, fg=HUD_CYAN,
+        insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
+        font=(FONT_HUD, 10, "bold"), justify=CENTER, width=9
+    )
+    entrada.pack(side=LEFT, fill=Y, padx=(0, 5), ipady=2)
+    entrada.bind("<Return>", lambda e: comando())
+    crear_boton_hud(fila, "ENVIAR", comando, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=1)
+    etiqueta = Label(parent, text=estado, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
+    etiqueta.pack(anchor="w", pady=(0, 2))
+    return variable, etiqueta
 
 
 # --- CONFIGURACIÓ FINESTRA PRINCIPAL ---
@@ -575,6 +775,15 @@ lbl_conexion = Label(
     font=(FONT_HUD, 11, "bold")
 )
 lbl_conexion.pack(side=RIGHT, padx=(15, 0))
+
+lbl_alarmas = Label(
+    top_bar_inner,
+    text="[ SENSORS: EN ESPERA ]",
+    bg=BG_PANEL,
+    fg=FG_MUTED,
+    font=(FONT_HUD, 11, "bold")
+)
+lbl_alarmas.pack(side=RIGHT, padx=(15, 0))
 
 Label(
     top_bar_inner,
@@ -659,45 +868,24 @@ outer_controles, panel_controles = crear_modulo_hud(window, "MOD-02", "CONTROL I
 outer_controles.grid(row=2, column=2, padx=5, pady=5, sticky="nsew")
 
 crear_boton_hud(panel_controles, "CÀLCUL: ESTACIÓ TERRA", TerraCalcul, accent="cyan", font_size=9).pack(fill=X, pady=(0, 5), ipady=4)
-crear_boton_hud(panel_controles, "CÀLCUL: A BORD SATÈL·LIT", SatelitCalcul, accent="cyan", font_size=9).pack(fill=X, pady=(0, 8), ipady=4)
+crear_boton_hud(panel_controles, "CÀLCUL: A BORD SATÈL·LIT", SatelitCalcul, accent="cyan", font_size=9).pack(fill=X, pady=(0, 3), ipady=4)
+estadoCalculo = Label(panel_controles, text="MITJANA // ES CALCULA A TERRA", bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 8))
+estadoCalculo.pack(anchor="w")
 
 Frame(panel_controles, bg=BORDER_DIM, height=1).pack(fill=X, pady=4)
 
-Label(panel_controles, text="LLINDAR TEMPERATURA [°C]:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8, "bold")).pack(anchor="w", pady=(2, 2))
-frame_lim = Frame(panel_controles, bg=BG_PANEL)
-frame_lim.pack(fill=X, pady=2)
-
-limiteTemperatura = StringVar(value=str(LIMIT_DEFECTE_C))   # El camp ja surt amb el valor per defecte
-Entry(
-    frame_lim, textvariable=limiteTemperatura, bg=BG_INPUT, fg=HUD_CYAN,
-    insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
-    font=(FONT_HUD, 10, "bold"), justify=CENTER, width=9
-).pack(side=LEFT, fill=Y, padx=(0, 5), ipady=3)
-crear_boton_hud(frame_lim, "ENVIAR", EnviarLimite, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=2)
-
-# En lloc d'"estat nominal" mostrem el valor real que s'està fent servir
-estadoLimite = Label(panel_controles, text=f"ACTUAL // {LIMIT_DEFECTE_C:.1f} °C", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
-estadoLimite.pack(anchor="w", pady=(1, 3))
-
-Label(panel_controles, text="FREQÜÈNCIA ENVIAMENT [S]:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8, "bold")).pack(anchor="w", pady=(2, 2))
-frame_freq = Frame(panel_controles, bg=BG_PANEL)
-frame_freq.pack(fill=X, pady=2)
-
-frecuenciaDatos = StringVar(value=str(FREQ_DEFECTE_S))
-Entry(
-    frame_freq, textvariable=frecuenciaDatos, bg=BG_INPUT, fg=HUD_CYAN,
-    insertbackground=HUD_CYAN, relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM,
-    font=(FONT_HUD, 10, "bold"), justify=CENTER, width=9
-).pack(side=LEFT, fill=Y, padx=(0, 5), ipady=3)
-crear_boton_hud(frame_freq, "ENVIAR", EnviarFrecuencia, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=2)
-
-# Mostra els segons reals i el mínim permès
-estadoFrecuencia = Label(
-    panel_controles,
-    text=f"ACTUAL // {FREQ_DEFECTE_S:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S",
-    bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8)
+limiteTemperatura, estadoLimite = crear_campo_envio(
+    panel_controles, "LÍMIT DE TEMPERATURA [°C]:", LIMIT_DEFECTE_C, EnviarLimite,
+    f"ACTUAL // {LIMIT_DEFECTE_C:.1f} °C"
 )
-estadoFrecuencia.pack(anchor="w", pady=(1, 3))
+frecuenciaDatos, estadoFrecuencia = crear_campo_envio(
+    panel_controles, "ENVIAR TEMP/HUMITAT CADA [S]:", FREQ_DEFECTE_S, EnviarFrecuencia,
+    f"ACTUAL // {FREQ_DEFECTE_S:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S"
+)
+frecuenciaOrbita, estadoFreqOrbita = crear_campo_envio(
+    panel_controles, "ENVIAR POSICIÓ ORBITAL CADA [S]:", FREQ_ORBITA_DEFECTE_S, EnviarFrecuenciaOrbita,
+    f"ACTUAL // {FREQ_ORBITA_DEFECTE_S:.1f} S   MÍNIM // {FREQ_ORBITA_MIN_S:.1f} S"
+)
 
 Frame(panel_controles, bg=BORDER_DIM, height=1).pack(fill=X, pady=5)
 
@@ -736,6 +924,11 @@ ultimo_redibujo_blips = 0.0
 
 
 def color_blip(edad):
+    """Calcula el color d'un punt del radar: com més vell, més s'esvaeix.
+
+    Paràmetres: edad = segons des que es va detectar
+    Retorna: (color en hexadecimal, intensitat entre 0 i 1)
+    """
     # Barregem el vermell HUD amb el fons del radar: com més vell és el punt, més s'esvaeix
     f = max(0.0, 1.0 - edad / VIDA_PUNT_RADAR)    # 1 = punt nou, 0 = a punt de desaparèixer
     r = int(11 + (255 - 11) * f)
@@ -745,6 +938,11 @@ def color_blip(edad):
 
 
 def redibujar_blips():
+    """Esborra i torna a dibuixar tots els punts del radar segons la seva edat.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     # Esborra i torna a dibuixar tots els punts amb el seu color segons l'edat
     global ultimo_redibujo_blips
     ultimo_redibujo_blips = time.time()
@@ -772,6 +970,11 @@ def redibujar_blips():
 
 
 def dibujar_radar_completo(event=None):
+    """Dibuixa tot el radar adaptat a la mida actual del panell.
+
+    Paràmetres: event = esdeveniment de Tkinter (no es fa servir)
+    Retorna: res
+    """
     global linea_servo
     w = canvas_radar.winfo_width()
     h = canvas_radar.winfo_height()
@@ -861,6 +1064,11 @@ canvas_radar.bind("<Configure>", dibujar_radar_completo)
 
 
 def actualizar_radar(angulo, distancia):
+    """Mou la línia del servo i afegeix un punt si hi ha un objecte dins l'abast.
+
+    Paràmetres: angulo = graus (0-180), distancia = cm (0 = sense eco)
+    Retorna: res
+    """
     global ultimo_angulo_radar
     ultimo_angulo_radar = angulo
 
@@ -876,7 +1084,9 @@ def actualizar_radar(angulo, distancia):
         canvas_radar.coords(linea_servo, cx, cy, x_servo, y_servo)
 
     # Lectura en directe sota el radar
-    if distancia <= 0:
+    if estado_sensores & SENSOR_US:
+        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    SENSOR D'ULTRASONS AVARIAT", fg=HUD_RED)
+    elif distancia <= 0:
         radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: -- cm    (SENSE ECO)", fg=FG_MUTED)
     elif distancia > distancia_max:
         radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: {distancia:4.1f} cm    (FORA D'ABAST)", fg=FG_MUTED)
@@ -951,6 +1161,11 @@ actualizar_vista_eventos()
 
 # --- ESTAT DE L'ENLLAÇ (es calcula amb l'hora de l'últim paquet rebut) ---
 def actualizar_estado_enlace():
+    """Mostra si l'enllaç amb el satèl·lit és actiu, pausat o perdut, i registra els canvis.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global enlace_perdido
 
     if ser is None:
@@ -980,6 +1195,28 @@ def actualizar_estado_enlace():
             registrar_evento("Alarma", "ENLLAÇ RECUPERAT // torna a arribar informació")
 
 
+def actualizar_alarmas():
+    """Mostra a la capçalera el més important: alarma de temperatura, sensors avariats o tot bé.
+
+    Paràmetres: cap (fa servir ultima_alarma_temp i estado_sensores)
+    Retorna: res
+    """
+    if time.time() - ultima_alarma_temp < DURADA_ALARMA_S:
+        lbl_alarmas.config(text="[ ALARMA: TEMPERATURA MASSA ALTA ]", fg=BG_MAIN, bg=HUD_RED)
+        return
+    averiados = []
+    if estado_sensores & SENSOR_DHT:
+        averiados.append("TEMP/HUMITAT")
+    if estado_sensores & SENSOR_US:
+        averiados.append("ULTRASONS")
+    if averiados:
+        lbl_alarmas.config(text=f"[ SENSOR AVARIAT: {' + '.join(averiados)} ]", fg=HUD_RED, bg=BG_PANEL)
+    elif ultimo_paquete is None:
+        lbl_alarmas.config(text="[ SENSORS: EN ESPERA ]", fg=FG_MUTED, bg=BG_PANEL)
+    else:
+        lbl_alarmas.config(text="[ SENSORS: OK ]", fg=HUD_CYAN, bg=BG_PANEL)
+
+
 # --- BUCLE D'ACTUALITZACIÓ ---
 eje_x = []
 temperaturas = []
@@ -990,6 +1227,11 @@ ultimo_refresco_enlace = 0.0
 
 
 def actualizar_grafica():
+    """Bucle de la interfície: cada 50 ms passa les dades rebudes a les gràfiques i als avisos.
+
+    Paràmetres: cap
+    Retorna: res
+    """
     global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_orbita
     actualizado_dht = False
     actualizado_orbita = False
@@ -1018,7 +1260,7 @@ def actualizar_grafica():
         elif dato[0] == "orbita":
             # Si fa estona que no arriba cap posició (pausa o enllaç perdut), el satèl·lit ha seguit
             # orbitant: deixem un forat (NaN) perquè el rastre salti i no travessi la Terra en línia recta
-            if orbita_x and time.time() - ultima_orbita > SALT_ORBITA_S:
+            if orbita_x and time.time() - ultima_orbita > freq_orbita_s + SALT_ORBITA_S:
                 for eje in (orbita_x, orbita_y, orbita_z):
                     eje.append(math.nan)
             ultima_orbita = time.time()
@@ -1060,6 +1302,7 @@ def actualizar_grafica():
     if time.time() - ultimo_refresco_enlace >= 0.25:
         ultimo_refresco_enlace = time.time()
         actualizar_estado_enlace()
+        actualizar_alarmas()
 
     window.after(50, actualizar_grafica)
 

@@ -20,11 +20,25 @@
 //
 //  TIPUS:  1 = temperatura/humitat   A = (T+40)*10     B = humitat %
 //          2 = lot de radar          longitud variable (3 + 2*N bytes), vegeu a sota
-//          3 = heartbeat (latido)    sense dades
+//          3 = heartbeat (latido)    A = estat dels sensors: bit 0 = falla el DHT11, bit 1 = fallen els
+//                                    ultrasons (0 = tot bé). Cada 15 s i també al moment si canvia l'estat
 //          4 = mitjana temperatura   A = (mitjana+40)*10
 //          5 = alarma límit temperatura
 //          6 = òrbita                longitud fixa de 9 bytes, vegeu a sota
 //          7 = ordre (Terra -> Satèl·lit)   A = valor    B = identificador d'ordre
+//
+//  ORDRES (valor de la dada B en les trames de tipus 7)
+//          1 = parar l'enviament             2 = reprendre l'enviament
+//          3 = mitjana al satèl·lit          4 = mitjana a Terra
+//          5 = activar simulació d'errors    6 = desactivar-la
+//          7 = límit de temperatura          A = dècimes de grau
+//          8 = interval de temp/humitat      A = desenes de ms
+//          9 = radar en escombrat automàtic  10 = radar a un angle fix, A = graus
+//         11 = interval de l'òrbita          A = desenes de ms
+//
+//  TORNS: el LoRa no pot emetre i rebre alhora. El satèl·lit envia un paquet i calla; Terra respon
+//  sempre amb una ordre, i quan el satèl·lit la rep torna a emetre. Si no li arriba, ho fa sol al
+//  cap d'un temps màxim. Cada ordre s'envia dues vegades perquè no hi ha confirmació de recepció.
 //
 //  LOT DE RADAR (N mostres juntes, perquè agrupar-les estalvia molt temps d'aire)
 //    0xAA | 010NNNNN | angle 1 | distància 1 | ... | angle N | distància N | checksum
@@ -58,7 +72,7 @@ DHT dht(DHTPIN, DHTTYPE);
 
 // Pins digitals LEDs
 const int ledEnviamentPin = 7;   // S'encén 1 s cada vegada que es prepara una mesura de temperatura
-const int ledErrorPin = 4;       // S'encén si el DHT11 porta 5 s sense donar dades
+const int ledErrorPin = 4;       // S'encén si algun sensor no respon
 
 // Pins digitals Radar Ultrasons
 const int trigPin = 9;
@@ -90,11 +104,19 @@ const uint8_t ORD_LIMIT = 7;        // Dada A = límit en dècimes de grau
 const uint8_t ORD_FREQUENCIA = 8;   // Dada A = interval en desenes de milisegons
 const uint8_t ORD_RASTREIG = 9;
 const uint8_t ORD_ANGLE = 10;       // Dada A = angle en graus
+const uint8_t ORD_FREQ_ORBITA = 11; // Dada A = interval en desenes de milisegons
+
+const uint8_t SENSOR_DHT = 0b01;    // Bits de l'estat dels sensors (dada A del heartbeat)
+const uint8_t SENSOR_US = 0b10;
 
 // --- Intervals de temps (tot amb millis(), cap delay()) ---
 unsigned long intervalEnviament = 5000;                // Temp/Humitat cada 5 s (es pot canviar des de Terra)
 const unsigned long minIntervalEnviament = 2000;       // Mínim 2 s (el DHT11 no pot mesurar més ràpid)
 const unsigned long latido = 15000;                    // Heartbeat cada 15 s
+unsigned long intervalOrbita = 2500;                   // Òrbita cada 2,5 s (es pot canviar des de Terra)
+const unsigned long minIntervalOrbita = 1500;          // Mínim 1,5 s: no pot anar més ràpid que els paquets
+const unsigned long timeoutSensor = 5000;              // Si el DHT11 falla durant 5 s, avisem Terra
+const unsigned long timeoutUltrasons = 3000;           // Si els ultrasons no responen durant 3 s, avisem Terra
 const unsigned long intervalUltrasons = 60;            // Un mesurament d'ultrasons cada 60 ms
 const unsigned long intervalServo = 50;                // El servo es mou cada 50 ms
 const unsigned long intervalLed = 1000;                // El LED d'enviament dura 1 s
@@ -131,6 +153,7 @@ const unsigned long TIMEOUT_ECO = 6000;         // us màxims d'eco (~59 cm, suf
 uint8_t usEstat = US_REPOS;
 unsigned long usInici = 0;          // micros() de l'últim canvi d'estat
 unsigned long usUltim = 0;          // millis() de l'últim mesurament acabat
+unsigned long ultimEcoOK = 0;       // millis() de l'últim cop que el sensor ha respost (amb objecte o sense)
 
 // --- Controls de temps de leds i sensor ---
 unsigned long nextHT = 2000;        // El primer mesurament es fa a 2 s (el DHT11 necessita temps en arrencar)
@@ -140,14 +163,18 @@ unsigned long previousLatido = 0;
 bool esperandoTimeout = false;
 bool led = false;
 bool enviarDatos = true;
+uint8_t estatSensors = 0;           // Un bit per sensor avariat (0 = tot bé)
 
-// --- Declaracions per a calcular la mitjana ---
-float temperaturas[10];
-float contador = 0;
-float media = 0;
-float mediamax = 30;
-int contadormax = 0;
-int i = 0;
+// --- Mitjana de les 10 últimes temperatures ---
+// Buffer circular + suma acumulada: per cada lectura nova només cal restar la més antiga i sumar
+// la nova. No es tornen a sumar els 10 valors ni es desplaça res.
+const uint8_t N_MITJANA = 10;
+uint16_t lecturesT[N_MITJANA];      // Temperatures com a enters, (T+40)*10: la suma és exacta
+uint32_t sumaT = 0;
+uint8_t posT = 0;                   // Posició de la lectura més antiga (la propera a substituir)
+uint8_t numT = 0;                   // Quantes lectures hi ha (menys de 10 al principi)
+float mediamax = 30;                // Límit de temperatura
+uint8_t contadormax = 0;            // Quantes mitjanes seguides han superat el límit
 bool calcularMitjana = false;
 
 bool simularError = false;
@@ -166,9 +193,8 @@ const float M = 5.97219e24;                           // Massa de la Terra (kg)
 const float R_ORBITA = 6371000.0 + 400000.0;          // Radi de la Terra + altitud del satèl·lit (metres)
 const float INCLINACIO_ORBITA = 51.6 * PI / 180.0;    // Inclinació (51.6 graus, com l'ISS)
 const float TIME_COMPRESSION = 90.0;                  // El temps orbital va 90 vegades més ràpid (una volta cada ~62 s)
-const uint8_t PAQUETS_PER_ORBITA = 2;                 // L'òrbita s'envia cada 2 paquets, per no allargar-los tots
 float periodeOrbital = 0;                             // Període orbital real (segons)
-uint8_t paquetsSenseOrbita = PAQUETS_PER_ORBITA;      // Així el primer paquet ja la porta
+unsigned long properaOrbita = 0;                      // Quan toca enviar la posició (millis)
 
 // --- Recepció d'ordres byte a byte ---
 uint8_t rxBuf[5];                   // Trama que s'està rebent
@@ -177,11 +203,15 @@ unsigned long ultimByteRX = 0;      // millis() de l'últim byte rebut (per dete
 
 
 // Converteix graus (0-180) a microsegons (750-2250) per ServoTimer2
+// Paràmetres: graus = angle del servo (0-180)
+// Retorna: durada del pols en microsegons
 int grausAPuls(int graus) {
   return map(graus, 0, 180, 750, 2250);
 }
 
 // Passa una temperatura a un número enter de 13 bits: (T+40)*10
+// Paràmetres: t = temperatura en graus
+// Retorna: enter de 0 a 8191
 uint16_t tempACodi(float t) {
   long v = (long)((t + 40.0) * 10.0 + 0.5);   // +0.5 per arrodonir
   if (v < 0) v = 0;
@@ -190,16 +220,60 @@ uint16_t tempACodi(float t) {
 }
 
 // Treu el tipus (3 bits alts) del byte 1
+// Paràmetres: b1 = byte 1 de la trama
+// Retorna: tipus de trama (0-7)
 uint8_t tipusDe(uint8_t b1) {
   return (b1 & 0b11100000) >> 5;
 }
 
 // Reconstrueix la dada A (13 bits) a partir dels bytes 1 i 2
+// Paràmetres: b1, b2 = bytes 1 i 2 de la trama
+// Retorna: la dada A (0-8191)
 uint16_t dadaADe(uint8_t b1, uint8_t b2) {
   return ((uint16_t)(b1 & 0b00011111) << 8) | b2;
 }
 
+// Buida el buffer de la mitjana i el comptador de l'alarma
+void reiniciaMitjana() {
+  sumaT = 0;
+  posT = 0;
+  numT = 0;
+  contadormax = 0;
+}
+
+// Afegeix una temperatura al buffer circular i calcula la mitjana.
+// Al principi, mentre no n'hi ha 10, fa la mitjana de les que hi ha.
+// Paràmetres: codi = temperatura com a enter, (T+40)*10
+// Retorna: la mitjana en graus
+float afegeixTemperatura(uint16_t codi) {
+  if (numT == N_MITJANA) {
+    sumaT -= lecturesT[posT];       // Buffer ple: la lectura més antiga deixa de comptar
+  } else {
+    numT++;
+  }
+  lecturesT[posT] = codi;
+  sumaT += codi;
+  posT = (posT + 1) % N_MITJANA;
+  return sumaT / (10.0 * numT) - 40.0;
+}
+
+// Comprova si s'ha d'activar l'alarma: 3 mitjanes seguides per sobre del límit.
+// Només cal un comptador, no es guarda cap mitjana.
+// Paràmetres: mitjana = l'última mitjana calculada, en graus
+// Retorna: true si toca avisar
+bool alarmaTemperatura(float mitjana) {
+  if (mitjana <= mediamax) {
+    contadormax = 0;
+    return false;
+  }
+  contadormax++;
+  if (contadormax < 3) return false;
+  contadormax = 0;
+  return true;
+}
+
 // Posa una trama a la cua. NO la transmet: ho fa gestionaTX() quan l'aire està lliure
+// Paràmetres: tipus = tipus de trama, dadaA = valor de 13 bits, dadaB = valor de 8 bits
 void encuaTrama(uint8_t tipus, uint16_t dadaA, uint8_t dadaB) {
   if (cuaComptador >= CUA_MAX) return;       // Cua plena: descartem la trama nova
   if (dadaA > 8191) dadaA = 8191;            // La dada A només té 13 bits
@@ -211,7 +285,21 @@ void encuaTrama(uint8_t tipus, uint16_t dadaA, uint8_t dadaB) {
   cuaComptador++;
 }
 
+// Apunta si un sensor falla o torna a funcionar. Si ha canviat, avisa Terra de seguida.
+// Paràmetres: sensor = bit del sensor (SENSOR_DHT o SENSOR_US), falla = true si no respon
+void marcaSensor(uint8_t sensor, bool falla) {
+  uint8_t nou = falla ? (estatSensors | sensor) : (estatSensors & ~sensor);
+  if (nou == estatSensors) return;            // Cap canvi
+  estatSensors = nou;
+  digitalWrite(ledErrorPin, estatSensors != 0 ? HIGH : LOW);
+  encuaTrama(TIPUS_LATIDO, estatSensors, 0);  // El heartbeat ho repeteix cada 15 s per si es perd
+
+  Serial.print(sensor == SENSOR_DHT ? F("DHT11: ") : F("Ultrasons: "));
+  Serial.println(falla ? F("ERROR, no respon") : F("torna a funcionar"));
+}
+
 // Treu la trama més antiga de la cua i la passa al mòdul LoRa
+// Sense paràmetres ni resultat: fa servir la cua global cuaTX
 void enviaPrimeraTrama() {
   uint8_t trama[5];
   trama[0] = SYNC;
@@ -232,6 +320,7 @@ void enviaPrimeraTrama() {
 }
 
 // Guarda la posició i la distància d'ara mateix al lot que s'enviarà
+// Sense paràmetres ni resultat: fa servir anguloActual i distancia
 void guardaMostra() {
   if (numMostres >= MAX_MOSTRES) return;
 
@@ -240,11 +329,26 @@ void guardaMostra() {
   mostres[numMostres][0] = (uint8_t)anguloActual;
   mostres[numMostres][1] = (uint8_t)mitjosCm;
   numMostres++;
+
+  // Serial Monitor: només si hi ha lloc al buffer, per no bloquejar el programa
+  if (Serial.availableForWrite() >= 40) {
+    Serial.print(F("Angle: "));
+    Serial.print((int)anguloActual);
+    if (distancia > 0) {
+      Serial.print(F("  Distancia: "));
+      Serial.print(distancia, 1);
+      Serial.println(F(" cm"));
+    } else {
+      Serial.println(F("  Sense eco"));
+    }
+  }
 }
 
 // Pren una mostra a mig cicle. L'altra la fa gestionaTX() just abans d'enviar, perquè arribi fresca
+// Paràmetres: ara = millis() actual
 void gestionaMostres(unsigned long ara) {
-  if (numMostres == 0 && ara - ultimaMostra >= INTERVAL_MOSTRA) {
+  // Només amb els ultrasons en repòs: escriure al Serial enmig d'un eco falsejaria la distància
+  if (numMostres == 0 && ara - ultimaMostra >= INTERVAL_MOSTRA && usEstat == US_REPOS) {
     guardaMostra();
   }
 }
@@ -305,6 +409,7 @@ uint8_t enviaOrbita() {
 }
 
 // Envia el lot de radar, l'òrbita i les trames pendents en un sol paquet, i després calla per escoltar Terra
+// Paràmetres: ara = millis() actual
 void gestionaTX(unsigned long ara) {
   if (cuaComptador == 0 && !enviarDatos) return;      // No hi ha res a enviar
   if (ara < fiFinestraRX) return;                     // Encara estem escoltant Terra
@@ -317,10 +422,10 @@ void gestionaTX(unsigned long ara) {
     bytes += enviaLotRadar();
     ultimaMostra = millis();
 
-    paquetsSenseOrbita++;
-    if (paquetsSenseOrbita >= PAQUETS_PER_ORBITA) {
+    if (ara >= properaOrbita) {
       bytes += enviaOrbita();
-      paquetsSenseOrbita = 0;
+      properaOrbita += intervalOrbita;                // += manté el ritme mitjà encara que esperem el torn
+      if (properaOrbita <= ara) properaOrbita = ara + intervalOrbita;
     }
   }
   for (uint8_t k = 0; k < MAX_TRAMES_PAQUET && cuaComptador > 0; k++) {
@@ -332,6 +437,7 @@ void gestionaTX(unsigned long ara) {
 }
 
 // Executa una ordre que ha arribat de Terra (ja amb el checksum verificat)
+// Paràmetres: b1, b2, b3 = bytes 1 a 3 de la trama rebuda
 void executaOrdre(uint8_t b1, uint8_t b2, uint8_t b3) {
   if (tipusDe(b1) != TIPUS_ORDRE) return;     // Només acceptem trames d'ordre
   uint16_t valor = dadaADe(b1, b2);
@@ -346,23 +452,20 @@ void executaOrdre(uint8_t b1, uint8_t b2, uint8_t b3) {
   else if (id == ORD_REANUDAR) {
     if (!enviarDatos) {
       enviarDatos = true;
-      paquetsSenseOrbita = PAQUETS_PER_ORBITA; // I enviem de seguida on ha arribat l'òrbita
+      properaOrbita = millis();               // I enviem de seguida on ha arribat l'òrbita
+      ultimEcoOK = millis();                  // El temps en pausa no compta com a fallada dels sensors
+      esperandoTimeout = false;
       nextHT = millis();                      // En reprendre, mesurem de seguida
     }
   }
   else if (id == ORD_CALCUL_SATELIT) {
     if (!calcularMitjana) {
       calcularMitjana = true;
-      i = 0;
-      contadormax = 0;
+      reiniciaMitjana();
     }
   }
   else if (id == ORD_CALCUL_TERRA) {
-    if (calcularMitjana) {
-      calcularMitjana = false;
-      i = 0;
-      contadormax = 0;
-    }
+    calcularMitjana = false;
   }
   else if (id == ORD_ERROR_ON) {
     simularError = true;
@@ -381,6 +484,13 @@ void executaOrdre(uint8_t b1, uint8_t b2, uint8_t b3) {
       nextHT = millis() + intervalEnviament;
     }
   }
+  else if (id == ORD_FREQ_ORBITA) {
+    unsigned long nou = (unsigned long)valor * 10;
+    if (nou >= minIntervalOrbita && nou != intervalOrbita) {
+      intervalOrbita = nou;
+      properaOrbita = millis();
+    }
+  }
   else if (id == ORD_RASTREIG) {
     modoRastreo = true;
   }
@@ -393,6 +503,7 @@ void executaOrdre(uint8_t b1, uint8_t b2, uint8_t b3) {
 }
 
 // Si una trama falla, descartem el primer byte i busquem un altre 0xAA dins la resta
+// Sense paràmetres ni resultat: modifica rxBuf i rxPos
 void resincronitza() {
   uint8_t k = 1;
   while (k < LONG_TRAMA && rxBuf[k] != SYNC) {
@@ -407,6 +518,7 @@ void resincronitza() {
 }
 
 // Processa UN byte rebut. Quan hi ha 5 bytes comprova el checksum
+// Paràmetres: b = byte rebut, ara = millis() actual
 void processaByteRX(uint8_t b, unsigned long ara) {
   ultimByteRX = ara;
   if (rxPos == 0 && b != SYNC) return;        // Fins que no arriba el 0xAA, ignorem els bytes
@@ -426,10 +538,16 @@ void processaByteRX(uint8_t b, unsigned long ara) {
 }
 
 // Màquina d'estats del sensor d'ultrasons (substitueix delayMicroseconds i pulseIn)
+// Paràmetres: ara = millis() actual. El resultat queda a la variable distancia (cm, 0 = sense eco)
 void gestionaUltrasons(unsigned long ara) {
   if (usEstat == US_REPOS) {
     // Només comencem un mesurament nou si l'enviament està actiu; si no, la màquina queda en repòs
     if (enviarDatos && ara - usUltim >= intervalUltrasons) {
+      if (digitalRead(echoPin) == HIGH) {     // ECHO encara ocupat (o cable desconnectat): no mesurem
+        distancia = 0;
+        usUltim = ara;
+        return;
+      }
       digitalWrite(trigPin, HIGH);            // Comença el pols de 10 us
       usInici = micros();
       usEstat = US_TRIGGER;
@@ -446,6 +564,7 @@ void gestionaUltrasons(unsigned long ara) {
     if (digitalRead(echoPin) == HIGH) {       // L'eco ha començat: arrenquem el cronòmetre
       usInici = micros();
       usEstat = US_MESURA;
+      ultimEcoOK = ara;                       // El sensor respon, encara que no hi hagi cap objecte
     } else if (micros() - usInici > TIMEOUT_INICI_ECO) {
       distancia = 0;                          // El sensor no ha respost
       usUltim = ara;
@@ -467,6 +586,7 @@ void gestionaUltrasons(unsigned long ara) {
 }
 
 // Mou el servo: escombrat continu o anada suau cap a l'angle objectiu
+// Paràmetres: ara = millis() actual
 void gestionaServo(unsigned long ara) {
   if (!enviarDatos) {
     if (servoMotor.attached()) servoMotor.detach();
@@ -500,65 +620,58 @@ void gestionaServo(unsigned long ara) {
 
 
 // Llegeix el DHT11, encua les trames i calcula la mitjana si toca
+// Paràmetres: ara = millis() actual
 void gestionaTempHum(unsigned long ara) {
   if (ara < nextHT) return;
   if (ara < fiFinestraRX) return;             // Llegir el DHT11 atura les interrupcions i podria espatllar una ordre
   if (usEstat != US_REPOS) return;            // Esperem que acabi el mesurament d'ultrasons
-  nextHT = ara + intervalEnviament;
+  nextHT += intervalEnviament;                // += manté el ritme mitjà encara que esperem el torn
+  if (nextHT < ara + minIntervalEnviament) nextHT = ara + minIntervalEnviament;
 
   float h = dht.readHumidity();
   float t = dht.readTemperature();
 
   if (isnan(h) || isnan(t)) {
+    nextHT = ara + minIntervalEnviament;      // Ho tornem a provar aviat
     if (!esperandoTimeout) {
       esperandoTimeout = true;
-      nextTimeoutHT = millis() + 5000;
+      nextTimeoutHT = millis() + timeoutSensor;
     }
     return;
   }
 
   esperandoTimeout = false;
+  marcaSensor(SENSOR_DHT, false);
   led = true;
-  digitalWrite(ledErrorPin, LOW);
   digitalWrite(ledEnviamentPin, HIGH);
   previousMillis = millis();
 
   encuaTrama(TIPUS_TEMP_HUM, tempACodi(t), (uint8_t)(h + 0.5));
+  Serial.print(F("Temperatura: "));
+  Serial.print(t, 1);
+  Serial.print(F(" C  Humitat: "));
+  Serial.print(h, 0);
+  Serial.println(F(" %"));
 
   if (calcularMitjana) {
-    temperaturas[i] = t;
-    i++;
-
-    if (i == 10) {
-      contador = 0;
-      for (int d = 0; d < 10; d++) {
-        contador += temperaturas[d];
-      }
-
-      media = contador / 10.0;
-      encuaTrama(TIPUS_MITJANA, tempACodi(media), 0);
-
-      // Finestra mòbil: descartem la mesura més antiga i en deixem lloc a la nova
-      for (int j = 0; j < 9; j++) {
-        temperaturas[j] = temperaturas[j + 1];
-      }
-      i = 9;
-
-      if (media > mediamax) {
-        contadormax++;
-        if (contadormax >= 3) {               // 3 mitjanes seguides per sobre del límit
-          encuaTrama(TIPUS_ALARMA, 0, 0);
-          contadormax = 0;
-        }
-      } else {
-        contadormax = 0;
-      }
-    }
+    float mitjana = afegeixTemperatura(tempACodi(t));
+    encuaTrama(TIPUS_MITJANA, tempACodi(mitjana), 0);
+    if (alarmaTemperatura(mitjana)) encuaTrama(TIPUS_ALARMA, 0, 0);
   }
 }
 
+// Comprova si fa massa temps que algun sensor no respon
+// Sense paràmetres ni resultat: el resultat queda a estatSensors
+void vigilaSensors() {
+  unsigned long ara = millis();   // Hora d'ara mateix: ultimEcoOK pot ser més recent que l'inici del loop
+  if (esperandoTimeout && ara >= nextTimeoutHT) marcaSensor(SENSOR_DHT, true);
+  marcaSensor(SENSOR_US, ara - ultimEcoOK > timeoutUltrasons);
+}
+
+// Configura els pins, els ports sèrie i els sensors. S'executa una sola vegada en engegar
 void setup() {
-  mySerial.begin(9600);
+  Serial.begin(9600);       // Serial Monitor (USB)
+  mySerial.begin(9600);     // Mòdul LoRa
   dht.begin();
 
   randomSeed(analogRead(A0));
@@ -570,12 +683,13 @@ void setup() {
   pinMode(ledErrorPin, OUTPUT);
 
   pinMode(trigPin, OUTPUT);
-  pinMode(echoPin, INPUT);
+  pinMode(echoPin, INPUT_PULLUP);   // Amb el cable desconnectat es llegeix sempre HIGH i es detecta la fallada
   digitalWrite(trigPin, LOW);
   servoMotor.attach(servoPin);
   servoMotor.write(grausAPuls((int)anguloActual));
 }
 
+// Bucle principal: rep ordres, llegeix sensors i emet. Cap pas espera, tots es controlen amb millis()
 void loop() {
   unsigned long ara = millis();
 
@@ -598,10 +712,8 @@ void loop() {
     // Temperatura i humitat (cada 5 s per defecte)
     gestionaTempHum(ara);
 
-    // Si el DHT11 porta 5 s sense respondre, encenem el LED d'error
-    if (esperandoTimeout && (millis() >= nextTimeoutHT)) {
-      digitalWrite(ledErrorPin, HIGH);
-    }
+    // Avisem Terra si algun sensor ha deixat de respondre
+    vigilaSensors();
   }
 
   // El LED d'enviament s'apaga després d'1 s
@@ -613,9 +725,9 @@ void loop() {
   // Heartbeat cada 15 s, SEMPRE (també si Terra ha aturat les dades)
   if (ara - previousLatido >= latido) {
     previousLatido = ara;
-    encuaTrama(TIPUS_LATIDO, 0, 0);
+    encuaTrama(TIPUS_LATIDO, estatSensors, 0);
   }
 
-  // 3. Transmissió: una trama de la cua cada vegada que l'aire està lliure
+  // 3. Transmissió: un paquet cada vegada que l'aire està lliure
   gestionaTX(ara);
 }

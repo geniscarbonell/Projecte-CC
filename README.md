@@ -1,6 +1,6 @@
 # 🛰️ Projecte sistema satèl·lit · Grup 10
 
-<img width="1472" height="741" alt="image" src="https://github.com/user-attachments/assets/3fff2dde-c11a-4fae-b26d-3ff34995d63e" />
+
 
 
 **✍️ Autors:** Ariadna Lidón, Hector Bolinches i Genís Carbonell
@@ -50,7 +50,7 @@
 | Ultrasons TRIG / ECHO | 9 / 8 |
 | Servomotor (senyal) | 12 |
 | LED d'enviament | 7 |
-| LED d'error del sensor | 4 |
+| LED d'error dels sensors | 4 |
 
 **Estació de terra (Arduino Mega)**
 
@@ -66,7 +66,7 @@
 
 ## 🚨 5. Funcionalitats implementades
 ### 1.Monitoratge ambiental🌍
-El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra.<br>Aquestes dades es mostren gràficament juntament amb les mitjanes de temperatura.
+El sistema recopila les dades de temperatura i humitat del satèl·lit i les transmet a l'estació terra.<br>Aquestes dades es mostren gràficament juntament amb la mitjana de les 10 últimes temperatures.
 ### 2. Radar ultrasònic📡
 Mitjançant un sensor ultrasònic instal·lat sobre un servomotor, el sistema pot detectar objectes i la seva distància segons l'angle d'orientació. Aquesta funcionalitat pot ser útil per detectar possible brossa espacial que estigui amenaçant la integritat del nostre satèl·lit.<br>Té dos modes de funcionament:<br>
 **-Escombratge automàtic:** el radar va i ve de 0° a 180°<br>
@@ -77,12 +77,14 @@ El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6
 **-Heartbeat:** Enviament d'un senyal cada 15 segons per comprovar que la comunicació continua activa, fins i tot en pausa<br>
 **-Checksum:** Verificació de la veracitat de les dades rebudes<br>
 **-Detecció d'errors:** Identificació i recompte de dades incorrectes. També es poden simular errors des de la interfície<br>
+**-Sensors avariats:** Si el sensor de temperatura o el d'ultrasons deixa de respondre, el satèl·lit avisa la terra, que ho mostra a la capçalera i ho registra<br>
 **-Enllaç perdut:** Avís a la interfície i amb un LED si deixen d'arribar dades<br>
-**-Sistema d'alarma:** Notificació dels errors i avís sonor si tres mitjanes seguides de temperatura superen el límit
+**-Sistema d'alarma:** Notificació dels errors, i avís visual i sonor si tres mitjanes seguides de temperatura superen el límit
 ### 5. Control de les dades🕹️
 **Gràcies a la interfície gràfica podem controlar i modificar les dades que rebem del satèl·lit**
 - Iniciar, parar i reprendre la recepció de dades
 - Modificar el període d'enviament de la temperatura i la humitat (mínim 2 segons)
+- Modificar cada quant s'envia la posició orbital (mínim 1,5 segons)
 - Establir un límit de temperatura
 - Seleccionar on es calculen les mitjanes (satèl·lit o terra)
 - Triar el mode del radar: escombratge automàtic o joystick
@@ -99,7 +101,7 @@ El satèl·lit i la terra es comuniquen amb trames binàries, que ocupen molt me
 | :---: | :--- | :---: |
 | 1 | Temperatura i humitat | 5 |
 | 2 | Radar: 2 mostres d'angle i distància | 7 |
-| 3 | Heartbeat | 5 |
+| 3 | Heartbeat amb l'estat dels sensors | 5 |
 | 4 | Mitjana de temperatura | 5 |
 | 5 | Alarma de temperatura | 5 |
 | 6 | Posició orbital (x, y, z) | 9 |
@@ -110,7 +112,9 @@ Els mòduls LoRa no poden emetre i rebre alhora. Per això s'alternen: el satèl
 Mesures fetes amb els nostres mòduls:
 - Un paquet de 5 bytes triga uns 0,58 segons a arribar, i un de 20, uns 0,9
 - La posició del radar s'actualitza cada 1,4 segons aproximadament
-- La posició orbital s'envia cada 2 paquets, uns 2,7 segons
+- La posició orbital s'envia cada 2,5 segons per defecte, i l'usuari ho pot canviar
+
+La descripció completa del protocol, byte a byte i amb totes les ordres, és al principi de `satelit/satelit.ino` i `estacio_terra/estacio_terra.ino`.
 
 ## 📁 7. Estructura del repositori
 
@@ -121,6 +125,10 @@ Mesures fetes amb els nostres mòduls:
 | `estacio_Terra.py` | Interfície gràfica |
 | `Tests unitaris/` | Proves de cada component per separat |
 
+
+## 🔍 Veure les dades del satèl·lit directament
+
+El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-les, connecta'l a l'ordinador i obre el Monitor Sèrie de l'Arduino IDE a 9600 bps.
 
 ## ✅ Requisits software
 

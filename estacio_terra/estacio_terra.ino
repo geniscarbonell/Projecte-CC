@@ -16,11 +16,25 @@
 //
 //  TIPUS:  1 = temperatura/humitat   A = (T+40)*10     B = humitat %
 //          2 = lot de radar          longitud variable (3 + 2*N bytes), vegeu a sota
-//          3 = heartbeat (latido)    sense dades
+//          3 = heartbeat (latido)    A = estat dels sensors: bit 0 = falla el DHT11, bit 1 = fallen els
+//                                    ultrasons (0 = tot bé). Cada 15 s i també al moment si canvia l'estat
 //          4 = mitjana temperatura   A = (mitjana+40)*10
 //          5 = alarma límit temperatura
 //          6 = òrbita                longitud fixa de 9 bytes, vegeu a sota
 //          7 = ordre (Terra -> Satèl·lit)   A = valor    B = identificador d'ordre
+//
+//  ORDRES (valor de la dada B en les trames de tipus 7)
+//          1 = parar l'enviament             2 = reprendre l'enviament
+//          3 = mitjana al satèl·lit          4 = mitjana a Terra
+//          5 = activar simulació d'errors    6 = desactivar-la
+//          7 = límit de temperatura          A = dècimes de grau
+//          8 = interval de temp/humitat      A = desenes de ms
+//          9 = radar en escombrat automàtic  10 = radar a un angle fix, A = graus
+//         11 = interval de l'òrbita          A = desenes de ms
+//
+//  TORNS: el LoRa no pot emetre i rebre alhora. El satèl·lit envia un paquet i calla; Terra respon
+//  sempre amb una ordre, i quan el satèl·lit la rep torna a emetre. Si no li arriba, ho fa sol al
+//  cap d'un temps màxim. Cada ordre s'envia dues vegades perquè no hi ha confirmació de recepció.
 //
 //  LOT DE RADAR (N mostres juntes, perquè agrupar-les estalvia molt temps d'aire)
 //    0xAA | 010NNNNN | angle 1 | distància 1 | ... | angle N | distància N | checksum
@@ -34,7 +48,7 @@
 //  TEXT QUE ES PASSA A PYTHON (una línia per missatge, port sèrie USB):
 //    1:T:25.0:H:50.0        temperatura i humitat
 //    2:angle:distància      radar
-//    3:                     heartbeat
+//    3:estat                heartbeat amb l'estat dels sensors (0 = bé, 1 = falla DHT11, 2 = ultrasons, 3 = tots dos)
 //    4:Media:24.5           mitjana
 //    5:ErrorChecksum:AA-..  trama corrupta descartada (en hexadecimal)
 //    6:x:y:z                posició orbital en metres
@@ -89,6 +103,10 @@ const uint8_t ORD_LIMIT = 7;        // Dada A = límit en dècimes de grau
 const uint8_t ORD_FREQUENCIA = 8;   // Dada A = interval en desenes de milisegons
 const uint8_t ORD_RASTREIG = 9;
 const uint8_t ORD_ANGLE = 10;       // Dada A = angle en graus
+const uint8_t ORD_FREQ_ORBITA = 11; // Dada A = interval en desenes de milisegons
+
+const uint8_t SENSOR_DHT = 0b01;    // Bits de l'estat dels sensors (dada A del heartbeat)
+const uint8_t SENSOR_US = 0b10;
 
 // --- Cua d'ordres cap al satèl·lit ---
 // El satèl·lit només escolta just després d'emetre, així que les ordres
@@ -130,38 +148,86 @@ const long intervalBuzzer = 500;
 
 bool ledStatus = false;
 bool buzzerActiu = false;
-bool calcularMitjana = false;
+bool calcularMitjana = true;                      // Per defecte la mitjana es calcula a Terra
 bool satelitPausat = false;                       // Terra ha demanat Parar
 
-// Variables per al càlcul de temperatura
-float temperaturas[10];
-float contador = 0;
-float media = 0;
-float mediamax = 30;
-int contadormax = 0;
-int i = 0;
+// --- Mitjana de les 10 últimes temperatures ---
+// Buffer circular + suma acumulada: per cada lectura nova només cal restar la més antiga i sumar
+// la nova. No es tornen a sumar els 10 valors ni es desplaça res.
+const uint8_t N_MITJANA = 10;
+uint16_t lecturesT[N_MITJANA];      // Temperatures com a enters, (T+40)*10: la suma és exacta
+uint32_t sumaT = 0;
+uint8_t posT = 0;                   // Posició de la lectura més antiga (la propera a substituir)
+uint8_t numT = 0;                   // Quantes lectures hi ha (menys de 10 al principi)
+float mediamax = 30;                // Límit de temperatura
+uint8_t contadormax = 0;            // Quantes mitjanes seguides han superat el límit
 
 // Línia de text que va arribant des de Python
 String liniaPython = "";
 
 
 // Treu el tipus (3 bits alts) del byte 1
+// Paràmetres: b1 = byte 1 de la trama
+// Retorna: tipus de trama (0-7)
 uint8_t tipusDe(uint8_t b1) {
    return (b1 & 0b11100000) >> 5;
 }
 
 // Reconstrueix la dada A (13 bits) a partir dels bytes 1 i 2
+// Paràmetres: b1, b2 = bytes 1 i 2 de la trama
+// Retorna: la dada A (0-8191)
 uint16_t dadaADe(uint8_t b1, uint8_t b2) {
    return ((uint16_t)(b1 & 0b00011111) << 8) | b2;
 }
 
+// Buida el buffer de la mitjana i el comptador de l'alarma
+void reiniciaMitjana() {
+   sumaT = 0;
+   posT = 0;
+   numT = 0;
+   contadormax = 0;
+}
+
+// Afegeix una temperatura al buffer circular i calcula la mitjana.
+// Al principi, mentre no n'hi ha 10, fa la mitjana de les que hi ha.
+// Paràmetres: codi = temperatura com a enter, (T+40)*10
+// Retorna: la mitjana en graus
+float afegeixTemperatura(uint16_t codi) {
+   if (numT == N_MITJANA) {
+      sumaT -= lecturesT[posT];       // Buffer ple: la lectura més antiga deixa de comptar
+   } else {
+      numT++;
+   }
+   lecturesT[posT] = codi;
+   sumaT += codi;
+   posT = (posT + 1) % N_MITJANA;
+   return sumaT / (10.0 * numT) - 40.0;
+}
+
+// Comprova si s'ha d'activar l'alarma: 3 mitjanes seguides per sobre del límit.
+// Només cal un comptador, no es guarda cap mitjana.
+// Paràmetres: mitjana = l'última mitjana calculada, en graus
+// Retorna: true si toca avisar
+bool alarmaTemperatura(float mitjana) {
+   if (mitjana <= mediamax) {
+      contadormax = 0;
+      return false;
+   }
+   contadormax++;
+   if (contadormax < 3) return false;
+   contadormax = 0;
+   return true;
+}
+
 // Escriu un byte en hexadecimal sempre amb 2 dígits (per mostrar les trames corruptes)
+// Paràmetres: b = byte que s'ha d'escriure
 void imprimeHex(uint8_t b) {
    if (b < 16) Serial.print('0');
    Serial.print(b, HEX);
 }
 
 // Envia una trama al satèl·lit amb el mateix format que fa servir ell
+// Paràmetres: tipus = tipus de trama, dadaA = valor de 13 bits, dadaB = valor de 8 bits
 void enviaTrama(uint8_t tipus, uint16_t dadaA, uint8_t dadaB) {
    if (dadaA > 8191) dadaA = 8191;
    uint8_t trama[5];
@@ -178,6 +244,7 @@ void enviaTrama(uint8_t tipus, uint16_t dadaA, uint8_t dadaB) {
 
 
 // Guarda una mostra de radar per passar-la després a Python
+// Paràmetres: angle = graus (0-180), mitjosCm = distància en mitjos centímetres
 void encuaMostra(uint8_t angle, uint8_t mitjosCm) {
    if (radarCnt >= CUA_RADAR) {             // Cua plena: descartem la més antiga
       radarIni = (radarIni + 1) % CUA_RADAR;
@@ -190,6 +257,7 @@ void encuaMostra(uint8_t angle, uint8_t mitjosCm) {
 }
 
 // Passa les mostres a Python d'una en una, sense bloquejar mai el port sèrie
+// Sense paràmetres ni resultat: fa servir la cua global radarCua
 void gestionaMostresPython() {
    if (radarCnt == 0 || Serial.availableForWrite() < 20) return;
 
@@ -202,6 +270,7 @@ void gestionaMostresPython() {
 }
 
 // Posa una ordre a la cua. Les ordres es repeteixen perquè no hi ha confirmació de recepció
+// Paràmetres: id = identificador de l'ordre (ORD_...), valor = dada A, repeticions = quantes vegades s'envia
 void programarOrdre(uint8_t id, uint16_t valor, uint8_t repeticions) {
    if (cuaCnt >= CUA_ORDRES) return;       // Cua plena: descartem l'ordre nova
    uint8_t pos = (cuaIni + cuaCnt) % CUA_ORDRES;
@@ -212,6 +281,7 @@ void programarOrdre(uint8_t id, uint16_t valor, uint8_t repeticions) {
 }
 
 // Envia la següent ordre pendent (primer la cua, després l'angle del joystick)
+// Paràmetres: ara = millis() actual
 void enviaSeguentOrdre(unsigned long ara) {
    if (cuaCnt > 0) {
       enviaTrama(TIPUS_ORDRE, cuaValor[cuaIni], cuaId[cuaIni]);
@@ -234,6 +304,7 @@ void enviaSeguentOrdre(unsigned long ara) {
 }
 
 // Decideix quan es pot enviar al satèl·lit
+// Paràmetres: ara = millis() actual
 void gestionaOrdres(unsigned long ara) {
    bool hiHaOrdres = (cuaCnt > 0 || joyPendent);
 
@@ -251,11 +322,14 @@ void gestionaOrdres(unsigned long ara) {
 
 
 // El satèl·lit ha emès una trama (vàlida o no): obrim la finestra per respondre
+// Paràmetres: ara = millis() actual
 void obreFinestra(unsigned long ara) {
    ultimaActivitatEnllac = ara;
    finestraPendent = true;
 }
 
+// Fa sonar el buzzer. S'apaga sol al loop() al cap de mig segon
+// Paràmetres: ara = millis() actual
 void activaBuzzer(unsigned long ara) {
    tone(buzzerPin, 2000);
    buzzerActiu = true;
@@ -263,6 +337,7 @@ void activaBuzzer(unsigned long ara) {
 }
 
 // Tracta una trama de 5 bytes que ha arribat del satèl·lit amb el checksum correcte
+// Paràmetres: b1, b2, b3 = bytes 1 a 3 de la trama, ara = millis() actual
 void tramaValida(uint8_t b1, uint8_t b2, uint8_t b3, unsigned long ara) {
    digitalWrite(ledComunicacioPin, LOW);
    previousMillisComunicacio = ara;
@@ -285,39 +360,18 @@ void tramaValida(uint8_t b1, uint8_t b2, uint8_t b3, unsigned long ara) {
 
       // Càlcul de la mitjana a l'estació de Terra
       if (calcularMitjana) {
-         temperaturas[i] = t;
-         i++;
-         if (i == 10) {
-            contador = 0;
-            for (int d = 0; d < 10; d++) {
-               contador += temperaturas[d];
-            }
-
-            media = contador / 10.0;
-            Serial.print("4:Media:");
-            Serial.println(media);
-
-            // Finestra mòbil: descartem la mesura més antiga
-            for (int j = 0; j < 9; j++) {
-               temperaturas[j] = temperaturas[j + 1];
-            }
-            i = 9;
-
-            if (media > mediamax) {
-               contadormax++;
-               if (contadormax >= 3) {
-                  Serial.println("Límite temperatura");
-                  activaBuzzer(ara);
-                  contadormax = 0;
-               }
-            } else {
-               contadormax = 0;
-            }
+         float mitjana = afegeixTemperatura(datoA);
+         Serial.print("4:Media:");
+         Serial.println(mitjana, 1);
+         if (alarmaTemperatura(mitjana)) {
+            Serial.println("Límite temperatura");
+            activaBuzzer(ara);
          }
       }
    }
    else if (tipus == TIPUS_LATIDO) {
-      Serial.println("3:");
+      Serial.print("3:");
+      Serial.println(datoA);                // Estat dels sensors
    }
    else if (tipus == TIPUS_MITJANA) {
       float med = (datoA / 10.0) - 40.0;
@@ -331,6 +385,7 @@ void tramaValida(uint8_t b1, uint8_t b2, uint8_t b3, unsigned long ara) {
 }
 
 // Reconstrueix la posició orbital (3 enters de 16 bits, en km) i la passa a Python en metres
+// Sense paràmetres ni resultat: llegeix la trama de rxBuf
 void passaOrbita() {
    Serial.print("6");
    for (uint8_t k = 2; k < LONG_ORBITA - 1; k += 2) {
@@ -342,6 +397,8 @@ void passaOrbita() {
 }
 
 // Longitud que ha de tenir la trama segons el seu byte 1 (tipus + N)
+// Paràmetres: b1 = byte 1 de la trama
+// Retorna: longitud total en bytes
 uint8_t longitudTrama(uint8_t b1) {
    uint8_t n = b1 & 0b00011111;
    if (tipusDe(b1) == TIPUS_RADAR && n >= 1 && n <= MAX_MOSTRES) return 3 + 2 * n;
@@ -350,6 +407,7 @@ uint8_t longitudTrama(uint8_t b1) {
 }
 
 // Si una trama falla, descartem el primer byte i busquem un altre 0xAA dins la resta
+// Sense paràmetres ni resultat: modifica rxBuf i rxPos
 void resincronitza() {
    uint8_t total = rxPos;
    uint8_t k = 1;
@@ -365,6 +423,7 @@ void resincronitza() {
 }
 
 // Treu "n" bytes del principi del buffer (trama ja tractada)
+// Paràmetres: n = quants bytes es treuen
 void consumeix(uint8_t n) {
    for (uint8_t k = n; k < rxPos; k++) rxBuf[k - n] = rxBuf[k];
    rxPos -= n;
@@ -372,6 +431,7 @@ void consumeix(uint8_t n) {
 }
 
 // Processa UN byte rebut del satèl·lit. Quan la trama és completa comprova el checksum
+// Paràmetres: b = byte rebut, ara = millis() actual
 void processaByteRX(uint8_t b, unsigned long ara) {
    ultimByteRX = ara;
    if (rxPos == 0 && b != SYNC) return;     // Fins que no arriba el 0xAA, ignorem els bytes
@@ -412,6 +472,7 @@ void processaByteRX(uint8_t b, unsigned long ara) {
 }
 
 // Tracta una línia de text que ha arribat de Python
+// Paràmetres: mensaje = línia rebuda, per exemple "Parar" o "Frecuencia:5000"
 void processaComandaPython(String mensaje) {
    mensaje.trim();
    if (mensaje.length() == 0) return;
@@ -427,14 +488,11 @@ void processaComandaPython(String mensaje) {
    }
    else if (mensaje == "SatelitCalcul") {
       calcularMitjana = false;
-      i = 0;
-      contadormax = 0;
       programarOrdre(ORD_CALCUL_SATELIT, 0, 2);
    }
    else if (mensaje == "TerraCalcul") {
+      if (!calcularMitjana) reiniciaMitjana();
       calcularMitjana = true;
-      i = 0;
-      contadormax = 0;
       programarOrdre(ORD_CALCUL_TERRA, 0, 2);
    }
    else if (mensaje == "ErrorOn") {
@@ -455,6 +513,11 @@ void processaComandaPython(String mensaje) {
       if (ms < 0) ms = 0;
       programarOrdre(ORD_FREQUENCIA, (uint16_t)(ms / 10), 2);
    }
+   else if (mensaje.startsWith("FrecuenciaOrbita:")) {
+      long ms = mensaje.substring(17).toInt();
+      if (ms < 0) ms = 0;
+      programarOrdre(ORD_FREQ_ORBITA, (uint16_t)(ms / 10), 2);
+   }
    else if (mensaje == "ModoRastreo") {
       modoJoystick = false;
       joyPendent = false;
@@ -469,6 +532,7 @@ void processaComandaPython(String mensaje) {
 }
 
 // Llegeix el port sèrie de Python sense esperar: afegeix lletres fins al salt de línia
+// Sense paràmetres ni resultat: acumula el text a liniaPython
 void llegeixPython() {
    while (Serial.available() > 0) {
       char c = (char)Serial.read();
@@ -483,6 +547,7 @@ void llegeixPython() {
 }
 
 // Llegeix el joystick: prepara el nou angle perquè surti a la propera finestra
+// Paràmetres: ara = millis() actual
 void gestionaJoystick(unsigned long ara) {
    if (!modoJoystick) return;
 
@@ -520,6 +585,7 @@ void gestionaJoystick(unsigned long ara) {
    }
 }
 
+// Configura els pins i els ports sèrie. S'executa una sola vegada en engegar
 void setup() {
    Serial.begin(9600);
    mySerial.begin(9600);
@@ -530,8 +596,12 @@ void setup() {
    pinMode(joyBtnPin, INPUT_PULLUP);
 
    previousMillisComunicacio = millis();
+
+   // Si només s'ha reiniciat Terra, el satèl·lit podria continuar calculant la mitjana: ho aclarim
+   programarOrdre(ORD_CALCUL_TERRA, 0, 2);
 }
 
+// Bucle principal: rep del satèl·lit, atén Python i respon. Cap pas espera, tots es controlen amb millis()
 void loop() {
    unsigned long currentTime = millis();
 
