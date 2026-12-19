@@ -1,11 +1,18 @@
 import os
 import time
 import math
+import wave
+import tempfile
 import threading
 import queue
 from collections import deque
 from datetime import datetime
 from tkinter import *
+
+try:
+    import winsound        # So de la sirena (només existeix a Windows)
+except ImportError:
+    winsound = None
 
 import numpy as np
 import serial
@@ -13,24 +20,30 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 
-# --- PALETA HUD TÀCTIC (ESTIL SCI-FI SOBRI: NEGRE + VERMELL + CIAN) ---
-BG_MAIN = "#07090E"        # Negre profund
-BG_PANEL = "#0D111A"       # Gris carbó molt fosc
-BG_HEADER = "#121826"      # Barra superior de cada mòdul
-BG_INPUT = "#151C2B"       # Camps d'entrada i consola
-BG_RADAR = "#0B101B"       # Fons del semicercle del radar
-BORDER_DIM = "#1E293B"     # Vora fina estructural
-BORDER_GLOW = "#334155"    # Vora de botons
+# --- COLORS DE LA INTERFÍCIE (nit estrellada; el vermell es reserva només per als problemes) ---
+BG_MAIN = "#0F1B33"        # Fons general
+BG_PANEL = "#182845"       # Fons dels panells
+BG_HEADER = "#20345A"      # Barra del títol de cada panell
+BG_INPUT = "#2A4170"       # Botons i camps de text
+BG_RADAR = "#13305A"       # Fons del semicercle del radar
+BORDER_DIM = "#2C4068"     # Línies separadores
+BORDER_GLOW = "#3E5A8F"    # Vora dels botons
 
-FG_PRIMARY = "#F1F5F9"     # Blanc tècnic
-FG_MUTED = "#64748B"       # Gris acer apagat
+FG_PRIMARY = "#F5F8FF"     # Text principal
+FG_MUTED = "#A9BADA"       # Text secundari
 
-HUD_RED = "#FF3B4E"        # Accent tàctic principal
-HUD_RED_DARK = "#3B1219"   # Fons tènue vermell
-HUD_CYAN = "#38BDF8"       # Accent secundari de telemetria
-HUD_CYAN_DARK = "#0C2D42"  # Fons tènue cian
+HUD_RED = "#FF4D5E"        # Problemes
+HUD_RED_DARK = "#4A2130"   # Fons del botó de simular errors
+HUD_CYAN = "#5CC8FF"       # Color principal
+HUD_CYAN_DARK = "#1F5C8F"  # Botó seleccionat o amb el ratolí a sobre
+HUD_YELLOW = "#FFC94D"     # Objectes del radar, satèl·lit i avisos
+HUD_YELLOW_DARK = "#5A4A24"
+HUD_GREEN = "#4ADE9C"      # Tot va bé
+HUD_ORANGE = "#FF9F5A"     # Temperatura
+ALARMA_OSCURO = "#4A0714"  # La pantalla d'alarma canvia entre aquests dos colors
+ALARMA_MEDIO = "#A3132B"
 
-FONT_HUD = "Consolas"      # Tipografia tècnica monoespaiada
+FONT_HUD = "Segoe UI"
 
 
 # --- VALORS PER DEFECTE (han de coincidir amb els de satelit.ino i estacio_terra.ino) ---
@@ -48,7 +61,9 @@ LIMIT_ENLLAC_ACTIU_S = 8.0     # Sense paquets durant 8 s (n'arriba un cada ~1,3
 LIMIT_ENLLAC_PAUSA_S = 20.0    # Pausat només envia el heartbeat cada 15 s: 15 s + 5 s de marge
 MAX_PUNTS_ORBITA = 120     # Només es dibuixen els últims 120 punts de l'òrbita (unes 5 voltes)
 SALT_ORBITA_S = 4.0        # Si la posició arriba 4 s més tard del que toca = salt al rastre
-DURADA_ALARMA_S = 20.0     # Segons que l'alarma de temperatura es queda visible a la capçalera
+DURADA_ALARMA_S = 20.0     # Segons que dura l'alarma de temperatura si no n'arriba cap de nova
+DURADA_PANTALLA_S = 30.0   # La pantalla d'alarma es tanca sola al cap de 30 s (la franja s'hi queda)
+DURADA_RESUELTO_S = 3.5    # Segons que es veu el missatge "Problema resolt!"
 
 # Estat dels sensors que envia el satèl·lit dins el heartbeat (un bit per sensor)
 SENSOR_DHT = 0b01
@@ -68,6 +83,7 @@ datos_grafica = queue.Queue()   # Serveix perquè el fil de recepció i la gràf
 
 simulando_error = False
 errores_descartados = 0         # Els errors del checksum
+TIPOS_EVENTO = {"Tot": None, "Ordres": "Comando", "Alarmes": "Alarma", "Notes": "Observacio"}   # Filtre -> tipus al fitxer
 LOG_FILE = "registro_eventos.txt"   # Fitxer on es guarden els esdeveniments del programa
 refrescar_eventos = False       # El fil de recepció ho posa a True i el fil principal repinta el registre
 
@@ -83,6 +99,8 @@ en_pausa = False
 ultimo_paquete = None               # time.time() de l'últim paquet del satèl·lit
 t_inicio_enlace = 0.0
 enlace_perdido = False
+alarmas_vistas = set()              # Problemes que l'operador ja ha vist i tancat
+sonido_activo = True                # Sirena de l'ordinador activada
 
 # --- VARIABLES I CONSTANTS DE L'ÒRBITA ---
 R_EARTH = 6371000          # Radi de la Terra en metres
@@ -157,7 +175,7 @@ def actualizar_vista_eventos(*args):
     """
     if "txt_eventos" not in globals():
         return
-    filtro_t = filtro_tipo.get()
+    filtro_t = TIPOS_EVENTO[filtro_tipo.get()]
     filtro_f = filtro_fecha.get().strip().lower()
 
     txt_eventos.config(state="normal")
@@ -170,15 +188,15 @@ def actualizar_vista_eventos(*args):
                 if len(partes) == 3:
                     fecha_h, tipo, desc = partes
                     tipo_norm = "Observacio" if tipo in ("Observacion", "Observacio") else tipo
-                    if filtro_t != "Tots" and tipo_norm != filtro_t:
+                    if filtro_t is not None and tipo_norm != filtro_t:
                         continue
                     if filtro_f and filtro_f not in fecha_h.lower():
                         continue
 
-                    txt_eventos.insert(END, f"{fecha_h} │ ", "fecha")
+                    txt_eventos.insert(END, f"{fecha_h}\t", "fecha")
                     tag_tipo = tipo_norm if tipo_norm in ("Alarma", "Comando", "Observacio") else "default"
-                    etiqueta_mostrar = "OBSERVACIÓ" if tipo_norm == "Observacio" else ("COMANDA" if tipo_norm == "Comando" else tipo_norm.upper())
-                    txt_eventos.insert(END, f"{etiqueta_mostrar:<11} │ ", tag_tipo)
+                    etiqueta_mostrar = {"Observacio": "Nota", "Comando": "Ordre"}.get(tipo_norm, tipo_norm)
+                    txt_eventos.insert(END, f"{etiqueta_mostrar}\t", tag_tipo)
                     txt_eventos.insert(END, f"{desc}\n", "desc")
 
     txt_eventos.see(END)
@@ -192,11 +210,11 @@ def actualizar_sensores(nuevo_estado):
     Retorna: res
     """
     global estado_sensores
-    for bit, nombre in ((SENSOR_DHT, "TEMPERATURA/HUMITAT"), (SENSOR_US, "ULTRASONS")):
+    for bit, nombre in ((SENSOR_DHT, "temperatura i humitat"), (SENSOR_US, "ultrasons")):
         if nuevo_estado & bit and not estado_sensores & bit:
-            registrar_evento("Alarma", f"SENSOR AVARIAT // {nombre}: no respon, revisa les connexions")
+            registrar_evento("Alarma", f"Sensor avariat: {nombre}. Revisa les connexions")
         elif estado_sensores & bit and not nuevo_estado & bit:
-            registrar_evento("Alarma", f"SENSOR RECUPERAT // {nombre}")
+            registrar_evento("Alarma", f"Sensor recuperat: {nombre}")
     estado_sensores = nuevo_estado
 
 
@@ -258,7 +276,7 @@ def recepcion():
                     ultimo_paquete = time.time()   # Encara que sigui corrupta, vol dir que el satèl·lit ha parlat
                     datos_grafica.put(("error",))
                     trama = trozos[2] if len(trozos) >= 3 else "?"
-                    registrar_evento("Alarma", f"ERROR CHECKSUM // trama corrupta descartada [{trama}]")
+                    registrar_evento("Alarma", f"Missatge amb errors descartat [{trama}]")
 
                 # Trama 6: Posició orbital -> format "6:X:Y:Z"
                 elif trozos[0] == "6" and len(trozos) >= 4:
@@ -275,7 +293,7 @@ def recepcion():
                 elif line in ("Límite temperatura", "Limit temperatura"):
                     ultimo_paquete = time.time()
                     ultima_alarma_temp = time.time()
-                    registrar_evento("Alarma", "CRÍTIC // LÍMIT DE TEMPERATURA SUPERAT")
+                    registrar_evento("Alarma", "Temperatura massa alta: límit superat")
 
             else:
                 time.sleep(0.005)   # Descansem 5 ms perquè el fil no consumeixi tota la CPU esperant dades
@@ -314,7 +332,7 @@ def Parar():
     global en_pausa
     en_pausa = True
     enviar_serie("Parar\n")
-    registrar_evento("Comando", "TX >> ATURAR TELEMETRIA")
+    registrar_evento("Comando", "Pausa: el satèl·lit deixa d'enviar dades")
 
 
 def Reanudar():
@@ -327,7 +345,7 @@ def Reanudar():
     en_pausa = False
     t_inicio_enlace = time.time()   # El silenci de la pausa no compta com a enllaç perdut
     enviar_serie("Reanudar\n")
-    registrar_evento("Comando", "TX >> REPRENDRE TELEMETRIA")
+    registrar_evento("Comando", "El satèl·lit torna a enviar dades")
 
 
 def TerraCalcul():
@@ -337,8 +355,8 @@ def TerraCalcul():
     Retorna: res
     """
     enviar_serie("TerraCalcul\n")
-    estadoCalculo.config(text="MITJANA // ES CALCULA A TERRA")
-    registrar_evento("Comando", "MODE >> CÀLCUL ESTACIÓ DE TERRA")
+    marcar_opcion(calculoTerraButton, calculoSatelitButton)
+    registrar_evento("Comando", "La mitjana es calcula a Terra")
 
 
 def SatelitCalcul():
@@ -348,8 +366,8 @@ def SatelitCalcul():
     Retorna: res
     """
     enviar_serie("SatelitCalcul\n")
-    estadoCalculo.config(text="MITJANA // ES CALCULA AL SATÈL·LIT")
-    registrar_evento("Comando", "MODE >> CÀLCUL A BORD (SATÈL·LIT)")
+    marcar_opcion(calculoSatelitButton, calculoTerraButton)
+    registrar_evento("Comando", "La mitjana es calcula al satèl·lit")
 
 
 def AlternarError():
@@ -363,12 +381,12 @@ def AlternarError():
 
     if simulando_error:
         enviar_serie("ErrorOn\n")
-        errorButton.config(text="SIMULACIÓ ERRORS: ON", bg=HUD_RED_DARK, fg=HUD_RED, highlightbackground=HUD_RED)
-        registrar_evento("Comando", "DEBUG >> SIMULACIÓ D'ERRORS ACTIVADA")
+        errorButton.config(text="Simular errors: sí", bg=HUD_RED_DARK, fg=HUD_RED, highlightbackground=HUD_RED)
+        registrar_evento("Comando", "Simulació d'errors activada")
     else:
         enviar_serie("ErrorOff\n")
-        errorButton.config(text="SIMULACIÓ ERRORS: OFF", bg=BG_INPUT, fg=FG_MUTED, highlightbackground=BORDER_GLOW)
-        registrar_evento("Comando", "DEBUG >> SIMULACIÓ D'ERRORS DESACTIVADA")
+        errorButton.config(text="Simular errors: no", bg=BG_INPUT, fg=FG_MUTED, highlightbackground=BORDER_GLOW)
+        registrar_evento("Comando", "Simulació d'errors desactivada")
 
 
 def leer_numero(variable):
@@ -393,11 +411,11 @@ def leer_intervalo(variable, etiqueta, minimo, maximo):
     """
     segons = leer_numero(variable)
     if segons is None:
-        etiqueta.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
+        etiqueta.config(text="Escriu un número", fg=HUD_RED)
     elif segons < minimo:
-        etiqueta.config(text=f"ERR // MÍNIM {minimo:.1f} S", fg=HUD_RED)
+        etiqueta.config(text=f"El mínim és {minimo:.1f} s", fg=HUD_RED)
     elif segons > maximo:
-        etiqueta.config(text=f"ERR // MÀXIM {maximo:.0f} S", fg=HUD_RED)
+        etiqueta.config(text=f"El màxim és {maximo:.0f} s", fg=HUD_RED)
     else:
         return segons
     return None
@@ -412,16 +430,16 @@ def EnviarLimite():
     global limit_actual_c
     limite = leer_numero(limiteTemperatura)
     if limite is None:
-        estadoLimite.config(text="ERR // ENTRADA NO NUMÈRICA", fg=HUD_RED)
+        estadoLimite.config(text="Escriu un número", fg=HUD_RED)
         return
     if limite < 0 or limite > 100:
-        estadoLimite.config(text="ERR // ENTRE 0 I 100 °C", fg=HUD_RED)
+        estadoLimite.config(text="Ha de ser entre 0 i 100 °C", fg=HUD_RED)
         return
 
     enviar_serie(f"LimiteTemperatura:{limite}\n")
     limit_actual_c = limite
-    estadoLimite.config(text=f"ACTUAL // {limite:.1f} °C", fg=HUD_CYAN)
-    registrar_evento("Comando", f"SET >> LÍMIT TEMPERATURA: {limite} °C")
+    estadoLimite.config(text=f"Ara: {limite:.1f} °C", fg=HUD_CYAN)
+    registrar_evento("Comando", f"Nou límit de temperatura: {limite} °C")
 
 
 def EnviarFrecuencia():
@@ -436,8 +454,8 @@ def EnviarFrecuencia():
         return
     enviar_serie(f"Frecuencia:{int(segons * 1000)}\n")
     freq_actual_s = segons
-    estadoFrecuencia.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S", fg=HUD_CYAN)
-    registrar_evento("Comando", f"SET >> INTERVAL TEMP/HUMITAT: {segons} s")
+    estadoFrecuencia.config(text=f"Ara: cada {segons:.1f} s (mínim {FREQ_MIN_S:.1f})", fg=HUD_CYAN)
+    registrar_evento("Comando", f"Temperatura i humitat cada {segons} s")
 
 
 def EnviarFrecuenciaOrbita():
@@ -452,8 +470,8 @@ def EnviarFrecuenciaOrbita():
         return
     enviar_serie(f"FrecuenciaOrbita:{int(segons * 1000)}\n")
     freq_orbita_s = segons
-    estadoFreqOrbita.config(text=f"ACTUAL // {segons:.1f} S   MÍNIM // {FREQ_ORBITA_MIN_S:.1f} S", fg=HUD_CYAN)
-    registrar_evento("Comando", f"SET >> INTERVAL POSICIÓ ORBITAL: {segons} s")
+    estadoFreqOrbita.config(text=f"Ara: cada {segons:.1f} s (mínim {FREQ_ORBITA_MIN_S:.1f})", fg=HUD_CYAN)
+    registrar_evento("Comando", f"Posició orbital cada {segons} s")
 
 
 def ActivarRastreo():
@@ -463,8 +481,9 @@ def ActivarRastreo():
     Retorna: res
     """
     enviar_serie("ModoRastreo\n")
-    estadoRadar.config(text="ESTAT // ESCOMBRATGE CONTINU", fg=HUD_CYAN)
-    registrar_evento("Comando", "RADAR >> MODE ESCOMBRATGE CONTINU")
+    marcar_opcion(radarAutoButton, radarJoystickButton)
+    estadoRadar.config(text="El radar es mou sol d'un costat a l'altre")
+    registrar_evento("Comando", "Radar en moviment automàtic")
 
 
 def ActivarJoystick():
@@ -474,8 +493,9 @@ def ActivarJoystick():
     Retorna: res
     """
     enviar_serie("ModoJoystick\n")
-    estadoRadar.config(text="ESTAT // JOYSTICK (CLIC = 90°)", fg=HUD_RED)
-    registrar_evento("Comando", "RADAR >> MODE CONTROL JOYSTICK")
+    marcar_opcion(radarJoystickButton, radarAutoButton)
+    estadoRadar.config(text="Apunta amb el joystick (clic = centre)")
+    registrar_evento("Comando", "Radar controlat amb el joystick")
 
 
 def cerrar_programa():
@@ -489,7 +509,7 @@ def cerrar_programa():
     window.destroy()
 
 
-# --- FINESTRA EMERGENT D'ÒRBITA 3D (HUD STYLE) ---
+# --- FINESTRA DE L'ÒRBITA EN 3D ---
 def abrir_ventana_orbita():
     """Obre la finestra 3D de l'òrbita amb la Terra, o la porta al davant si ja és oberta.
 
@@ -504,7 +524,7 @@ def abrir_ventana_orbita():
         return
 
     ventana_orbita = Toplevel(window)
-    ventana_orbita.title("SEGUIMENT ORBITAL // VISTA 3D")
+    ventana_orbita.title("Òrbita del satèl·lit")
     ventana_orbita.geometry("780x760")
     ventana_orbita.configure(bg=BG_MAIN)
 
@@ -520,10 +540,10 @@ def abrir_ventana_orbita():
 
     ventana_orbita.protocol("WM_DELETE_WINDOW", cerrar_orbita)
 
-    Frame(ventana_orbita, bg=HUD_RED, height=2).pack(fill=X)
+    Frame(ventana_orbita, bg=HUD_CYAN, height=3).pack(fill=X)
 
     info_orbita = Label(
-        ventana_orbita, text="ALT: -- km    LAT: --°    VEL: -- km/s",
+        ventana_orbita, text="Esperant la posició del satèl·lit...",
         bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 11, "bold"), pady=6
     )
     info_orbita.pack(side=BOTTOM, fill=X)
@@ -534,9 +554,10 @@ def abrir_ventana_orbita():
 
     # Estil HUD per als panells i eixos 3D
     for eje in (ax_orbita.xaxis, ax_orbita.yaxis, ax_orbita.zaxis):
-        eje.set_pane_color((0.027, 0.035, 0.055, 1.0))  # Color BG_MAIN en RGBA
+        eje.set_pane_color((0.059, 0.106, 0.2, 1.0))  # Color BG_MAIN en RGBA
         eje.pane.set_edgecolor(BORDER_DIM)
         eje.line.set_color(FG_MUTED)
+        eje._axinfo["grid"]["color"] = BORDER_DIM      # Quadrícula discreta
         eje.label.set_color(FG_MUTED)
     ax_orbita.tick_params(colors=FG_MUTED, labelsize=8)
 
@@ -546,23 +567,23 @@ def abrir_ventana_orbita():
     xe = R_EARTH * np.outer(np.cos(u), np.sin(v))
     ye = R_EARTH * np.outer(np.sin(u), np.sin(v))
     ze = R_EARTH * np.outer(np.ones_like(u), np.cos(v))
-    ax_orbita.plot_surface(xe, ye, ze, color=HUD_CYAN, alpha=0.07, linewidth=0, antialiased=False)
+    ax_orbita.plot_surface(xe, ye, ze, color='#2F7BFF', alpha=0.18, linewidth=0, antialiased=False)
     ax_orbita.plot_wireframe(xe, ye, ze, color=HUD_CYAN, alpha=0.22, linewidth=0.5)
 
     # Equador ressaltat
     theta = np.linspace(0, 2 * np.pi, 200)
     ax_orbita.plot(
         R_EARTH * np.cos(theta), R_EARTH * np.sin(theta), np.zeros_like(theta),
-        color=HUD_RED, linewidth=1.2, alpha=0.8, label='EQUADOR'
+        color=HUD_GREEN, linewidth=1.4, alpha=0.9, label='Equador'
     )
 
     # Línies de trajectòria i posició actual
     plot_orbita, = ax_orbita.plot(
         [], [], [], '-', color=HUD_CYAN, linewidth=1.4,
-        marker='o', markersize=2.5, label='TRAJECTÒRIA'
+        marker='o', markersize=2.5, label='Recorregut'
     )
     last_point_plot, = ax_orbita.plot(
-        [], [], [], 'o', color=HUD_RED, markersize=8, label='POSICIÓ ACTUAL'
+        [], [], [], 'o', color=HUD_YELLOW, markersize=11, label='Satèl·lit'
     )
 
     lim_orbita = 7e6
@@ -572,11 +593,11 @@ def abrir_ventana_orbita():
     ax_orbita.set_box_aspect((1, 1, 1))
     ax_orbita.view_init(elev=22, azim=-60)
 
-    ax_orbita.set_xlabel('EIX X [m]', fontsize=8, fontfamily=FONT_HUD)
-    ax_orbita.set_ylabel('EIX Y [m]', fontsize=8, fontfamily=FONT_HUD)
-    ax_orbita.set_zlabel('EIX Z [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_xlabel('X [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_ylabel('Y [m]', fontsize=8, fontfamily=FONT_HUD)
+    ax_orbita.set_zlabel('Z [m]', fontsize=8, fontfamily=FONT_HUD)
     ax_orbita.set_title(
-        'TELEMETRIA ORBITAL // PROJECCIÓ 3D',
+        'On és el satèl·lit?',
         color=FG_PRIMARY, fontsize=11, fontweight='bold', fontfamily=FONT_HUD, pad=12
     )
     ax_orbita.legend(
@@ -625,26 +646,24 @@ def refrescar_grafica_orbita():
             altitud_km = (dist - R_EARTH) / 1000.0
             latitud = math.degrees(math.asin(max(-1.0, min(1.0, zs[-1] / dist))))
             velocitat_kms = math.sqrt(G_GRAV * M_EARTH / dist) / 1000.0
-            info_orbita.config(text=f"ALT: {altitud_km:7.1f} km    LAT: {latitud:+6.1f}°    VEL: {velocitat_kms:5.2f} km/s")
+            info_orbita.config(text=f"Altitud: {altitud_km:.0f} km      Latitud: {latitud:+.1f}°      Velocitat: {velocitat_kms:.2f} km/s")
 
     canvas_orbita.draw_idle()
 
 
-# --- COMPONENTS HUD REUTILITZABLES ---
+# --- COMPONENTS REUTILITZABLES ---
 def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
     """Crea un botó amb l'estil de la interfície, que canvia de color en passar-hi el ratolí.
 
-    Paràmetres: parent = marc on va, text = text, command = funció, accent = "cyan" o "red",
+    Paràmetres: parent = marc on va, text = text, command = funció, accent = "cyan" o "yellow",
                 font_size = mida de la lletra
     Retorna: el botó (Button)
     """
-    if accent == "red":
-        hover_bg = HUD_RED_DARK
-        hover_fg = HUD_RED
-        base_fg = HUD_RED
+    if accent == "yellow":
+        hover_bg = HUD_YELLOW_DARK
+        base_fg = HUD_YELLOW
     else:
         hover_bg = HUD_CYAN_DARK
-        hover_fg = HUD_CYAN
         base_fg = FG_PRIMARY
 
     btn = Button(
@@ -653,7 +672,7 @@ def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
         bg=BG_INPUT,
         fg=base_fg,
         activebackground=hover_bg,
-        activeforeground=hover_fg,
+        activeforeground=FG_PRIMARY,
         font=(FONT_HUD, font_size, "bold"),
         relief="flat",
         bd=0,
@@ -663,56 +682,80 @@ def crear_boton_hud(parent, text, command, accent="cyan", font_size=10):
         command=command
     )
     # Al passar el ratolí per sobre el botó canvia de color
-    btn.bind("<Enter>", lambda e: btn.config(bg=hover_bg, fg=hover_fg, highlightbackground=hover_fg))
-    btn.bind("<Leave>", lambda e: btn.config(bg=BG_INPUT, fg=base_fg, highlightbackground=BORDER_GLOW))
+    btn.color_base = BG_INPUT      # marcar_opcion() el canvia quan el botó està seleccionat
+    btn.bind("<Enter>", lambda e: btn.config(bg=hover_bg))
+    btn.bind("<Leave>", lambda e: btn.config(bg=btn.color_base))
     return btn
 
 
-def crear_modulo_hud(parent, codigo, titulo, linea_roja=False):
+def marcar_opcion(activo, inactivo):
+    """Ressalta el botó de l'opció que es fa servir i apaga l'altre.
+
+    Paràmetres: activo = botó triat, inactivo = l'altre botó
+    Retorna: res
+    """
+    activo.color_base = HUD_CYAN_DARK
+    inactivo.color_base = BG_INPUT
+    activo.config(bg=HUD_CYAN_DARK, fg=FG_PRIMARY)
+    inactivo.config(bg=BG_INPUT, fg=FG_MUTED)
+
+
+def crear_pareja_botones(parent, titulo, texto_a, comando_a, texto_b, comando_b):
+    """Crea un títol i dos botons de costat per triar una de dues opcions.
+
+    Paràmetres: parent = marc on va, titulo = text de dalt, texto_a/b = text de cada botó,
+                comando_a/b = funció de cada botó
+    Retorna: (botó A, botó B). El botó A comença seleccionat
+    """
+    Label(parent, text=titulo, bg=BG_PANEL, fg=FG_PRIMARY, font=(FONT_HUD, 10, "bold")).pack(anchor="w", pady=(0, 2))
+    fila = Frame(parent, bg=BG_PANEL)
+    fila.pack(fill=X)
+    fila.columnconfigure((0, 1), weight=1, uniform="opcio")
+    boton_a = crear_boton_hud(fila, texto_a, comando_a)
+    boton_a.grid(row=0, column=0, sticky="ew", padx=(0, 3), ipady=1)
+    boton_b = crear_boton_hud(fila, texto_b, comando_b)
+    boton_b.grid(row=0, column=1, sticky="ew", padx=(3, 0), ipady=1)
+    marcar_opcion(boton_a, boton_b)
+    return boton_a, boton_b
+
+
+def crear_tarjeta(parent, titulo, color):
+    """Crea una targeta amb un valor en gran.
+
+    Paràmetres: parent = marc on va, titulo = text de dalt, color = color del valor
+    Retorna: el Label del valor
+    """
+    marco = Frame(parent, bg=BG_HEADER)
+    marco.pack(side=LEFT, fill=X, expand=True, padx=4)
+    Label(marco, text=titulo, bg=BG_HEADER, fg=FG_MUTED, font=(FONT_HUD, 10)).pack(pady=(4, 0))
+    valor = Label(marco, text="--", width=7, bg=BG_HEADER, fg=color, font=(FONT_HUD, 24, "bold"))
+    valor.pack(pady=(0, 4))
+    return valor
+
+
+def crear_modulo_hud(parent, titulo, color=HUD_CYAN):
     """Crea un panell amb barra de color i títol.
 
-    Paràmetres: parent = finestra on va, codigo = p. ex. "MOD-01", titulo = text, linea_roja = color de la barra
+    Paràmetres: parent = finestra on va, titulo = text, color = color de la barra
     Retorna: (marc exterior, marc interior on es posen els elements)
     """
-    outer = Frame(parent, bg=BG_PANEL, highlightbackground=BORDER_DIM, highlightthickness=1)
-
-    accent_bar = Frame(outer, bg=HUD_RED if linea_roja else HUD_CYAN, height=2)
-    accent_bar.pack(fill=X)
-
-    header = Frame(outer, bg=BG_HEADER)
-    header.pack(fill=X)
-
-    Label(
-        header,
-        text=f" {codigo} // {titulo}",
-        bg=BG_HEADER,
-        fg=FG_PRIMARY,
-        font=(FONT_HUD, 9, "bold"),
-        anchor="w",
-        pady=5
-    ).pack(side=LEFT, padx=4)
-
-    Label(
-        header,
-        text="■ ",
-        bg=BG_HEADER,
-        fg=HUD_RED if linea_roja else HUD_CYAN,
-        font=(FONT_HUD, 8)
-    ).pack(side=RIGHT, padx=4)
-
+    outer = Frame(parent, bg=BG_PANEL)
+    Frame(outer, bg=color, height=3).pack(fill=X)
+    Label(outer, text=titulo, bg=BG_HEADER, fg=FG_PRIMARY, font=(FONT_HUD, 11, "bold"),
+          anchor="w", padx=12, pady=4).pack(fill=X)
     body = Frame(outer, bg=BG_PANEL)
     body.pack(fill=BOTH, expand=True, padx=10, pady=8)
     return outer, body
 
 
 def crear_campo_envio(parent, titulo, valor, comando, estado):
-    """Crea un camp de text amb el seu títol, un botó ENVIAR i una línia d'estat a sota.
+    """Crea un camp de text amb el seu títol, un botó Enviar i una línia d'estat a sota.
 
     Paràmetres: parent = marc on va, titulo = text de dalt, valor = valor inicial,
                 comando = funció del botó, estado = text inicial de la línia d'estat
     Retorna: (StringVar del camp, Label d'estat)
     """
-    Label(parent, text=titulo, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8, "bold")).pack(anchor="w", pady=(2, 1))
+    Label(parent, text=titulo, bg=BG_PANEL, fg=FG_PRIMARY, font=(FONT_HUD, 10, "bold")).pack(anchor="w")
     fila = Frame(parent, bg=BG_PANEL)
     fila.pack(fill=X, pady=1)
     variable = StringVar(value=str(valor))
@@ -723,15 +766,359 @@ def crear_campo_envio(parent, titulo, valor, comando, estado):
     )
     entrada.pack(side=LEFT, fill=Y, padx=(0, 5), ipady=2)
     entrada.bind("<Return>", lambda e: comando())
-    crear_boton_hud(fila, "ENVIAR", comando, accent="cyan", font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=1)
-    etiqueta = Label(parent, text=estado, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 8))
-    etiqueta.pack(anchor="w", pady=(0, 2))
+    crear_boton_hud(fila, "Enviar", comando, font_size=9).pack(side=LEFT, fill=X, expand=True, ipady=1)
+    etiqueta = Label(parent, text=estado, bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9))
+    etiqueta.pack(anchor="w", pady=(0, 1))
     return variable, etiqueta
+
+
+# --- PANTALLA D'ALARMA ---
+class PantallaAlarma:
+    """Alarma a pantalla completa: franges de perill, un dibuix animat del problema i un botó.
+
+    Quan l'operador la tanca, si el problema continua hi queda una franja vermella a dalt.
+    El color canvia a poc a poc (menys d'un cop per segon) perquè no molesti la vista.
+    """
+
+    def __init__(self, ventana, cabecera):
+        """Prepara els elements de l'alarma, encara amagats.
+
+        Paràmetres: ventana = finestra principal, cabecera = marc de la capçalera (on va la franja)
+        Retorna: res
+        """
+        self.ventana = ventana
+        self.problema = None        # Problema que s'està ensenyant (tupla) o None
+        self.resuelto = False       # True mentre es veu el missatge verd
+        self.inicio = 0.0
+        self.texto_franja = ""
+        self.lienzo = Canvas(ventana, bg=ALARMA_OSCURO, highlightthickness=0)
+        self.boton = Button(
+            self.lienzo, text="D'acord, ho reviso", command=self.aceptar, cursor="hand2",
+            bg=FG_PRIMARY, fg=ALARMA_OSCURO, activebackground=HUD_YELLOW, activeforeground=ALARMA_OSCURO,
+            font=(FONT_HUD, 16, "bold"), relief="flat", padx=30, pady=8
+        )
+        self.lienzo.bind("<Return>", lambda e: self.aceptar())
+        self.cabecera = cabecera
+        self.franja = Canvas(cabecera, height=40, bg=HUD_RED, highlightthickness=0, cursor="hand2")
+        self.franja.bind("<Button-1>", lambda e: alarmas_vistas.clear())   # Clic = torna a obrir l'alarma
+
+    def mostrar(self, problema):
+        """Obre l'alarma a pantalla completa i fa sonar la sirena.
+
+        Paràmetres: problema = (clau, dibuix, títol, explicació, consell)
+        Retorna: res
+        """
+        self.problema = problema
+        self.resuelto = False
+        self.inicio = time.time()
+        self.lienzo.place(x=0, y=0, relwidth=1, relheight=1)
+        self.lienzo.tk.call("raise", self.lienzo._w)     # En un Canvas, lift() només mou els dibuixos
+        self.ventana.lift()                              # Davant de la finestra de l'òrbita
+        self.boton.place(relx=0.5, rely=0.875, anchor=CENTER)
+        self.lienzo.focus_set()
+        sonar_sirena()
+
+    def aceptar(self):
+        """Tanca la pantalla i recorda que l'operador ja ha vist el problema.
+
+        Paràmetres: cap
+        Retorna: res
+        """
+        if self.problema is not None:
+            alarmas_vistas.add(self.problema[0])
+        self.problema = None
+        self.resuelto = False
+        self.lienzo.place_forget()
+        self.ventana.focus_set()
+
+    def resolver(self):
+        """Canvia l'alarma pel missatge verd, que es tanca sol al cap d'uns segons.
+
+        Paràmetres: cap
+        Retorna: res
+        """
+        self.resuelto = True
+        self.inicio = time.time()
+        self.boton.place_forget()
+
+    def actualizar_franja(self, texto):
+        """Mostra o amaga la franja vermella de dalt.
+
+        Paràmetres: texto = problema pendent, o "" per amagar-la
+        Retorna: res
+        """
+        if texto and not self.texto_franja:
+            self.franja.pack(fill=X, before=self.cabecera.pack_slaves()[0])
+        elif not texto and self.texto_franja:
+            self.franja.pack_forget()
+        self.texto_franja = texto
+
+    def animar(self):
+        """Dibuixa el fotograma següent. La crida el bucle de la interfície cada 50 ms.
+
+        Paràmetres: cap
+        Retorna: res
+        """
+        ahora = time.time()
+        if self.texto_franja:
+            c = self.franja
+            c.delete("all")
+            ancho = c.winfo_width()
+            c.config(bg=mezclar(HUD_RED, ALARMA_MEDIO, 0.5 + 0.5 * math.sin(ahora * 3)))
+            c.create_text(ancho / 2, 20, text=f"⚠   {self.texto_franja}   ⚠      (clica per veure'n els detalls)",
+                          fill=FG_PRIMARY, font=(FONT_HUD, 13, "bold"))
+        if self.problema is None:
+            return
+
+        t = ahora - self.inicio
+        if t > (DURADA_RESUELTO_S if self.resuelto else DURADA_PANTALLA_S):
+            self.aceptar()
+            return
+
+        c = self.lienzo
+        w, h = c.winfo_width(), c.winfo_height()
+        c.delete("all")
+        if self.resuelto:
+            self._dibujar_resuelto(c, w, h)
+            return
+
+        clave, dibujo, titulo, explicacion, consejo = self.problema
+        pulso = 0.5 + 0.5 * math.sin(t * 4)
+        c.config(bg=mezclar(ALARMA_OSCURO, ALARMA_MEDIO, pulso))
+        cx, cy = w / 2, h * 0.33
+
+        # Ones que surten del dibuix
+        for k in range(4):
+            fase = (t * 0.5 + k / 4) % 1
+            radio = 70 + fase * w * 0.45
+            c.create_oval(cx - radio, cy - radio, cx + radio, cy + radio, width=3,
+                          outline=mezclar(HUD_RED, ALARMA_MEDIO, fase))
+
+        # Franges de perill que es mouen a dalt i a baix
+        alto = 38
+        for y0 in (0, h - alto):
+            c.create_rectangle(0, y0, w, y0 + alto, fill="#1A1206", outline="")
+            desplazamiento = (t * 60) % 80
+            for x in range(-160, int(w) + 80, 80):
+                x1 = x + desplazamiento
+                c.create_polygon(x1, y0 + alto, x1 + 40, y0 + alto, x1 + 80, y0, x1 + 40, y0,
+                                 fill=HUD_YELLOW, outline="")
+
+        c.create_oval(cx - 105, cy - 105, cx + 105, cy + 105, fill=ALARMA_OSCURO, outline=HUD_RED, width=5)
+        {"temperatura": self._termometro, "sensor": self._cable, "enlace": self._satelite}[dibujo](c, cx, cy, t)
+
+        c.create_text(cx, h * 0.57, text="ALERTA", fill=HUD_YELLOW, font=(FONT_HUD, 20, "bold"))
+        c.create_text(cx, h * 0.65, text=titulo, fill=FG_PRIMARY, font=(FONT_HUD, 38, "bold"), width=w * 0.92, justify=CENTER)
+        c.create_text(cx, h * 0.74, text=explicacion, fill="#FFD9DE", font=(FONT_HUD, 17), width=w * 0.8, justify=CENTER)
+        c.create_text(cx, h * 0.79, text=consejo, fill=HUD_YELLOW, font=(FONT_HUD, 15), width=w * 0.8, justify=CENTER)
+
+    def _dibujar_resuelto(self, c, w, h):
+        """Dibuixa la pantalla verda de problema resolt.
+
+        Paràmetres: c = Canvas, w i h = mida en píxels
+        Retorna: res
+        """
+        c.config(bg="#0C3B2E")
+        cx, cy = w / 2, h * 0.4
+        c.create_oval(cx - 95, cy - 95, cx + 95, cy + 95, outline=HUD_GREEN, width=8)
+        c.create_line(cx - 45, cy + 2, cx - 12, cy + 38, cx + 50, cy - 35, fill=HUD_GREEN, width=14,
+                      capstyle=ROUND, joinstyle=ROUND)
+        c.create_text(cx, h * 0.65, text="Problema resolt!", fill=FG_PRIMARY, font=(FONT_HUD, 38, "bold"))
+        c.create_text(cx, h * 0.74, text="Encara queda algun altre problema per revisar." if self.texto_franja
+                      else "El satèl·lit torna a funcionar amb normalitat.", fill=HUD_GREEN, font=(FONT_HUD, 17))
+
+    def _termometro(self, c, x, y, t):
+        """Dibuixa un termòmetre que s'omple.
+
+        Paràmetres: c = Canvas, x i y = centre, t = segons des que s'ha obert l'alarma
+        Retorna: res
+        """
+        nivel = 15 + 80 * min(1, t / 1.5) + 5 * math.sin(t * 6)
+        c.create_line(x, y - 65, x, y + 35, fill=FG_PRIMARY, width=34, capstyle=ROUND)
+        c.create_oval(x - 30, y + 18, x + 30, y + 78, fill=FG_PRIMARY, outline="")
+        c.create_line(x, y - 65, x, y + 35, fill="#3A1A24", width=22, capstyle=ROUND)
+        c.create_line(x, y + 40 - nivel, x, y + 40, fill=HUD_RED, width=20, capstyle=ROUND)
+        c.create_oval(x - 23, y + 25, x + 23, y + 71, fill=HUD_RED, outline="")
+        for k in range(4):
+            c.create_line(x + 24, y - 55 + k * 22, x + 38, y - 55 + k * 22, fill=FG_PRIMARY, width=3)
+
+    def _cable(self, c, x, y, t):
+        """Dibuixa un cable desendollat amb espurnes.
+
+        Paràmetres: c = Canvas, x i y = centre, t = segons des que s'ha obert l'alarma
+        Retorna: res
+        """
+        d = 14 + 8 * math.sin(t * 3)
+        c.create_line(x - 95, y + 25, x - 70, y, x - 48 - d / 2, y, fill=FG_PRIMARY, width=9, smooth=True)
+        c.create_line(x + 95, y - 25, x + 70, y, x + 48 + d / 2, y, fill=FG_PRIMARY, width=9, smooth=True)
+        c.create_rectangle(x - 55 - d / 2, y - 24, x - 22 - d / 2, y + 24, fill=HUD_CYAN, outline="")
+        c.create_rectangle(x + 22 + d / 2, y - 24, x + 55 + d / 2, y + 24, fill=HUD_CYAN, outline="")
+        for dy in (-11, 11):
+            c.create_line(x - 22 - d / 2, y + dy, x - 6 - d / 2, y + dy, fill=FG_PRIMARY, width=6)
+        for k in range(6):
+            a = math.radians(k * 60 + 30)
+            largo = 34 + 14 * math.sin(t * 5 + k * 2)
+            c.create_line(x + 40 * math.cos(a) * 0.5, y + 34 * math.sin(a),
+                          x + largo * math.cos(a), y + (34 + largo * 0.7) * math.sin(a), fill=HUD_YELLOW, width=4)
+
+    def _satelite(self, c, x, y, t):
+        """Dibuixa el satèl·lit sense senyal.
+
+        Paràmetres: c = Canvas, x i y = centre, t = segons des que s'ha obert l'alarma
+        Retorna: res
+        """
+        dibujar_satelite(c, x, y - 18 + 5 * math.sin(t * 2), 1.5)
+        for k in range(3):
+            r = 18 + k * 16
+            visible = int(t * 2.5) % 4 > k
+            c.create_arc(x - r, y + 32 - r, x + r, y + 32 + r, start=235, extent=70, style=ARC, width=5,
+                         outline=HUD_YELLOW if visible else "#6B2A35")
+        c.create_line(x - 24, y + 34, x + 24, y + 82, fill=HUD_RED, width=8, capstyle=ROUND)
+        c.create_line(x + 24, y + 34, x - 24, y + 82, fill=HUD_RED, width=8, capstyle=ROUND)
+
+
+def mezclar(color_a, color_b, f):
+    """Barreja dos colors.
+
+    Paràmetres: color_a i color_b = colors "#rrggbb", f = proporció de color_b (0 a 1)
+    Retorna: el color barrejat "#rrggbb"
+    """
+    canales = []
+    for k in (1, 3, 5):
+        a, b = int(color_a[k:k + 2], 16), int(color_b[k:k + 2], 16)
+        canales.append(int(a + (b - a) * f))
+    return "#{:02x}{:02x}{:02x}".format(*canales)
+
+
+def dibujar_satelite(c, x, y, escala, etiqueta="satelite"):
+    """Dibuixa un satèl·lit petit amb dos panells solars.
+
+    Paràmetres: c = Canvas, x i y = centre, escala = mida, etiqueta = tag dels dibuixos
+    Retorna: res
+    """
+    e = escala
+    c.create_line(x - 48 * e, y, x + 48 * e, y, fill=FG_MUTED, width=2 * e, tags=etiqueta)
+    for lado in (-1, 1):
+        for k in range(3):
+            x0 = x + lado * (18 + k * 11) * e
+            c.create_rectangle(x0, y - 11 * e, x0 + lado * 9 * e, y + 11 * e, fill="#3A7BFF", outline=HUD_CYAN, tags=etiqueta)
+    c.create_rectangle(x - 13 * e, y - 13 * e, x + 13 * e, y + 13 * e, fill=HUD_YELLOW, outline="", tags=etiqueta)
+    c.create_oval(x - 6 * e, y - 6 * e, x + 6 * e, y + 6 * e, fill=BG_MAIN, outline=FG_PRIMARY, tags=etiqueta)
+    c.create_line(x, y - 13 * e, x, y - 22 * e, fill=FG_PRIMARY, width=2, tags=etiqueta)
+    c.create_oval(x - 3 * e, y - 26 * e, x + 3 * e, y - 20 * e, fill=HUD_RED, outline="", tags=etiqueta)
+
+
+def preparar_sirena():
+    """Crea el so de l'alarma (dos tons que s'alternen) en un fitxer temporal.
+
+    Paràmetres: cap
+    Retorna: la ruta del fitxer, o None si no es pot fer (p. ex. fora de Windows)
+    """
+    if winsound is None:
+        return None
+    try:
+        ruta = os.path.join(tempfile.gettempdir(), "sirena_estacio_terra.wav")
+        muestras = np.arange(int(22050 * 2.4)) / 22050
+        tono = np.where((muestras / 0.4).astype(int) % 2 == 0, 660.0, 880.0)
+        volumen = np.minimum(1, np.minimum(muestras, muestras[-1] - muestras) / 0.05)
+        onda = (np.sin(2 * np.pi * np.cumsum(tono) / 22050) * volumen * 9000).astype("<i2")
+        with wave.open(ruta, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(22050)
+            f.writeframes(onda.tobytes())
+        return ruta
+    except OSError:
+        return None
+
+
+def sonar_sirena():
+    """Fa sonar la sirena sense aturar el programa, si el so està activat.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    if not sonido_activo or ruta_sirena is None:
+        return
+    try:
+        winsound.PlaySound(ruta_sirena, winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except RuntimeError:
+        pass
+
+
+def AlternarSonido():
+    """Botó del so: activa o silencia la sirena.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    global sonido_activo
+    sonido_activo = not sonido_activo
+    sonidoButton.config(text="So: sí" if sonido_activo else "So: no")
+    if not sonido_activo and winsound is not None:
+        winsound.PlaySound(None, winsound.SND_PURGE)
+
+
+def problemas_actuales():
+    """Fa la llista de problemes que hi ha ara mateix, del més greu al menys greu.
+
+    Paràmetres: cap (fa servir l'estat de l'enllaç, dels sensors i de la temperatura)
+    Retorna: llista de tuples (clau, dibuix, títol, explicació, consell)
+    """
+    if enlace_perdido:     # Sense enllaç no sabem res dels sensors: només ensenyem aquest problema
+        return [("enlace", "enlace", "Hem perdut el satèl·lit!", "Fa estona que no arriba cap senyal.",
+                 "Comprova que tingui corrent i que les antenes estiguin ben posades.")]
+    lista = []
+    if time.time() - ultima_alarma_temp < max(DURADA_ALARMA_S, 4 * freq_actual_s):
+        lista.append(("temperatura", "temperatura", "Massa calor al satèl·lit!",
+                      f"La mitjana de temperatura ha superat els {limit_actual_c:.1f} °C tres vegades seguides.",
+                      "Refreda el sensor o canvia el límit de temperatura."))
+    if estado_sensores & SENSOR_DHT:
+        lista.append(("dht", "sensor", "Sensor de temperatura avariat", "El sensor de temperatura i humitat no respon.",
+                      "Revisa que els seus cables estiguin ben connectats."))
+    if estado_sensores & SENSOR_US:
+        lista.append(("us", "sensor", "El radar s'ha quedat cec!", "El sensor d'ultrasons no respon.",
+                      "Revisa que els seus cables estiguin ben connectats."))
+    return lista
+
+
+def actualizar_alarmas():
+    """Decideix quina alarma s'ha d'ensenyar i actualitza la franja i l'indicador dels sensors.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    problemas = problemas_actuales()
+    claves = {p[0] for p in problemas}
+    if not enlace_perdido:
+        alarmas_vistas.intersection_update(claves)     # Si un problema torna a passar, tornem a avisar
+
+    if pantalla_alarma.problema is not None and not pantalla_alarma.resuelto:
+        clave = pantalla_alarma.problema[0]
+        if clave not in claves:
+            # Només diem "resolt" si ho sabem segur: hi ha enllaç i, si era la temperatura, ja ha baixat
+            if enlace_perdido or ultimo_paquete is None or (clave == "temperatura" and ultima_alarma_temp > 0):
+                pantalla_alarma.aceptar()
+            else:
+                pantalla_alarma.resolver()
+    if pantalla_alarma.problema is None or pantalla_alarma.resuelto:
+        nuevos = [p for p in problemas if p[0] not in alarmas_vistas]
+        if nuevos:
+            pantalla_alarma.mostrar(nuevos[0])
+
+    pantalla_alarma.actualizar_franja("   ·   ".join(p[2] for p in problemas))
+
+    if estado_sensores:
+        lbl_alarmas.config(text="● Sensors: revisar", fg=HUD_RED)
+    elif ultimo_paquete is None:
+        lbl_alarmas.config(text="● Sensors: en espera", fg=FG_MUTED)
+    else:
+        lbl_alarmas.config(text="● Sensors: bé", fg=HUD_GREEN)
 
 
 # --- CONFIGURACIÓ FINESTRA PRINCIPAL ---
 window = Tk()
-window.title("ESTACIÓ DE TERRA // TELEMETRIA HUD")
+window.title("Estació de Terra · Grup 10")
 window.configure(bg=BG_MAIN)
 window.update_idletasks()
 window.attributes("-fullscreen", True)
@@ -751,65 +1138,67 @@ window.columnconfigure(3, weight=2, uniform="col")
 
 
 # --- CAPÇALERA SUPERIOR ---
-header_frame = Frame(window, bg=BG_PANEL, highlightbackground=BORDER_DIM, highlightthickness=1)
+header_frame = Frame(window, bg=BG_PANEL)
 header_frame.grid(row=0, column=0, columnspan=4, padx=10, pady=(10, 6), sticky="ew")
 
-Frame(header_frame, bg=HUD_RED, height=2).pack(fill=X)
-
 top_bar_inner = Frame(header_frame, bg=BG_PANEL)
-top_bar_inner.pack(fill=X, padx=12, pady=8)
+top_bar_inner.pack(fill=X, padx=12, pady=4)
 
-Label(
-    top_bar_inner,
-    text="◈  ESTACIÓ DE CONTROL DE TERRA  //  TELEMETRIA I RADAR HUD",
-    bg=BG_PANEL,
-    fg=FG_PRIMARY,
-    font=(FONT_HUD, 15, "bold")
-).pack(side=LEFT)
+canvas_satelite = Canvas(top_bar_inner, width=120, height=56, bg=BG_PANEL, highlightthickness=0)
+canvas_satelite.pack(side=LEFT, padx=(0, 10))
 
-lbl_conexion = Label(
-    top_bar_inner,
-    text="[ ENLLAÇ: EN ESPERA ]",
-    bg=BG_PANEL,
-    fg=FG_MUTED,
-    font=(FONT_HUD, 11, "bold")
-)
-lbl_conexion.pack(side=RIGHT, padx=(15, 0))
+Label(top_bar_inner, text="Estació de Terra", bg=BG_PANEL, fg=FG_PRIMARY, font=(FONT_HUD, 20, "bold")).pack(side=LEFT)
 
-lbl_alarmas = Label(
-    top_bar_inner,
-    text="[ SENSORS: EN ESPERA ]",
-    bg=BG_PANEL,
-    fg=FG_MUTED,
-    font=(FONT_HUD, 11, "bold")
-)
-lbl_alarmas.pack(side=RIGHT, padx=(15, 0))
+lbl_conexion = Label(top_bar_inner, text="● Satèl·lit: en espera", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 12, "bold"))
+lbl_conexion.pack(side=RIGHT, padx=(18, 0))
 
-Label(
-    top_bar_inner,
-    text="SYS.VER 4.0  |  [ESC] FINESTRA",
-    bg=BG_PANEL,
-    fg=FG_MUTED,
-    font=(FONT_HUD, 9)
-).pack(side=RIGHT)
+lbl_alarmas = Label(top_bar_inner, text="● Sensors: en espera", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 12, "bold"))
+lbl_alarmas.pack(side=RIGHT, padx=(18, 0))
+
+sonidoButton = crear_boton_hud(top_bar_inner, "So: sí", AlternarSonido)
+sonidoButton.pack(side=RIGHT, padx=(18, 0), ipadx=8)
+
+Label(top_bar_inner, text="Esc: sortir de pantalla completa", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=RIGHT)
+
+pantalla_alarma = PantallaAlarma(window, header_frame)
+ruta_sirena = preparar_sirena()
+
+
+def animar_satelite():
+    """Mou el satèl·lit de la capçalera i li dibuixa ones mentre arriben dades.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    activo = ultimo_paquete is not None and not enlace_perdido and not en_pausa
+    t = time.time()
+    canvas_satelite.delete("all")
+    for x, y in ((8, 12), (30, 48), (108, 10), (98, 50), (70, 5)):
+        canvas_satelite.create_oval(x, y, x + 2, y + 2, fill=FG_MUTED, outline="")
+    dibujar_satelite(canvas_satelite, 60, 28 + (3 * math.sin(t * 2) if activo else 0), 0.85)
+    if activo:
+        for k in range(2):
+            radio = 8 + ((t * 0.8 + k / 2) % 1) * 18
+            canvas_satelite.create_arc(60 - radio, 34 - radio, 60 + radio, 34 + radio, start=235, extent=70,
+                                       style=ARC, outline=HUD_GREEN, width=2)
 
 
 # --- BARRA DE COMANDES PRINCIPALS ---
-iniciarButton = crear_boton_hud(window, "▶  INICIAR TELEMETRIA", Iniciar, accent="cyan", font_size=11)
-iniciarButton.grid(row=1, column=0, padx=(10, 5), pady=4, sticky="nsew", ipady=8)
+iniciarButton = crear_boton_hud(window, "▶  Començar", Iniciar, font_size=13)
+iniciarButton.grid(row=1, column=0, padx=(10, 5), pady=4, sticky="nsew", ipady=4)
 
-pararButton = crear_boton_hud(window, "■  ATURAR / PAUSA", Parar, accent="red", font_size=11)
-pararButton.grid(row=1, column=1, padx=5, pady=4, sticky="nsew", ipady=8)
+pararButton = crear_boton_hud(window, "❚❚  Pausa", Parar, accent="yellow", font_size=13)
+pararButton.grid(row=1, column=1, padx=5, pady=4, sticky="nsew", ipady=4)
 
-reanudarButton = crear_boton_hud(window, "▸▸ REPRENDRE FLUX", Reanudar, accent="cyan", font_size=11)
-reanudarButton.grid(row=1, column=2, padx=5, pady=4, sticky="nsew", ipady=8)
+reanudarButton = crear_boton_hud(window, "▶▶  Continuar", Reanudar, font_size=13)
+reanudarButton.grid(row=1, column=2, padx=5, pady=4, sticky="nsew", ipady=4)
 
-panel_test = Frame(window, bg=BG_PANEL, highlightbackground=BORDER_DIM, highlightthickness=1)
+panel_test = Frame(window, bg=BG_PANEL)
 panel_test.grid(row=1, column=3, padx=(5, 10), pady=4, sticky="nsew")
 
 errorButton = Button(
     panel_test,
-    text="SIMULACIÓ ERRORS: OFF",
+    text="Simular errors: no",
     bg=BG_INPUT,
     fg=FG_MUTED,
     activebackground=HUD_RED_DARK,
@@ -825,7 +1214,7 @@ errorButton.pack(fill=BOTH, expand=True, padx=6, pady=(5, 2))
 
 erroresLabel = Label(
     panel_test,
-    text="PAQUETS DESCARTATS: 000",
+    text="Missatges amb errors: 0",
     bg=BG_PANEL,
     fg=FG_MUTED,
     font=(FONT_HUD, 9)
@@ -834,15 +1223,21 @@ erroresLabel.pack(fill=X, pady=(0, 4))
 
 
 # --- 1. PANELL ESQUERRE: GRÀFICA TEMP/HUMITAT ---
-outer_grafica, panel_grafica = crear_modulo_hud(window, "MOD-01", "TELEMETRIA AMBIENTAL (TEMP / HUMITAT)", linea_roja=False)
+outer_grafica, panel_grafica = crear_modulo_hud(window, "Temperatura i humitat", HUD_ORANGE)
 outer_grafica.grid(row=2, column=0, columnspan=2, padx=(10, 5), pady=5, sticky="nsew")
+
+fila_tarjetas = Frame(panel_grafica, bg=BG_PANEL)
+fila_tarjetas.pack(fill=X)
+valorTemperatura = crear_tarjeta(fila_tarjetas, "Temperatura", HUD_ORANGE)
+valorHumedad = crear_tarjeta(fila_tarjetas, "Humitat", HUD_CYAN)
+valorMedia = crear_tarjeta(fila_tarjetas, "Mitjana (10 últimes)", FG_PRIMARY)
 
 figura = Figure(figsize=(5.5, 4), dpi=100, facecolor=BG_PANEL)
 eje_unico = figura.add_subplot(111)
 eje_unico.set_facecolor(BG_MAIN)
 
-eje_unico.set_xlabel("TEMPS DE MOSTREIG [s]", color=FG_MUTED, fontsize=8, fontfamily=FONT_HUD)
-eje_unico.set_ylabel("MAGNITUD [°C / %]", color=FG_MUTED, fontsize=8, fontfamily=FONT_HUD)
+eje_unico.set_xlabel("Temps (segons)", color=FG_MUTED, fontsize=9, fontfamily=FONT_HUD)
+eje_unico.set_ylabel("°C  /  %", color=FG_MUTED, fontsize=9, fontfamily=FONT_HUD)
 eje_unico.set_xlim(0, 100)
 eje_unico.set_ylim(0, 100)
 eje_unico.tick_params(colors=FG_MUTED, labelsize=8)
@@ -852,9 +1247,9 @@ for spine in eje_unico.spines.values():
 
 eje_unico.grid(True, color=BORDER_DIM, linestyle=':', alpha=0.8)
 
-linea_temperatura, = eje_unico.plot([], [], color=HUD_RED, linewidth=1.8, label='TEMP [°C]')
-linea_humedad, = eje_unico.plot([], [], color=HUD_CYAN, linewidth=1.8, label='HUMITAT [%]')
-linea_media, = eje_unico.plot([], [], color=FG_PRIMARY, linewidth=1.2, linestyle='--', alpha=0.75, label='MITJANA [°C]')
+linea_temperatura, = eje_unico.plot([], [], color=HUD_ORANGE, linewidth=2.5, label='Temperatura (°C)')
+linea_humedad, = eje_unico.plot([], [], color=HUD_CYAN, linewidth=2.5, label='Humitat (%)')
+linea_media, = eje_unico.plot([], [], color=FG_PRIMARY, linewidth=1.5, linestyle='--', alpha=0.85, label='Mitjana (°C)')
 eje_unico.legend(facecolor=BG_PANEL, edgecolor=BORDER_DIM, labelcolor=FG_PRIMARY, fontsize=8, loc='upper right')
 figura.tight_layout(pad=1.5)
 
@@ -864,50 +1259,48 @@ canvas.get_tk_widget().pack(fill=BOTH, expand=True)
 
 
 # --- 2. PANELL CENTRAL: CONTROLS ---
-outer_controles, panel_controles = crear_modulo_hud(window, "MOD-02", "CONTROL I PARÀMETRES", linea_roja=True)
+outer_controles, panel_controles = crear_modulo_hud(window, "Controls")
 outer_controles.grid(row=2, column=2, padx=5, pady=5, sticky="nsew")
 
-crear_boton_hud(panel_controles, "CÀLCUL: ESTACIÓ TERRA", TerraCalcul, accent="cyan", font_size=9).pack(fill=X, pady=(0, 5), ipady=4)
-crear_boton_hud(panel_controles, "CÀLCUL: A BORD SATÈL·LIT", SatelitCalcul, accent="cyan", font_size=9).pack(fill=X, pady=(0, 3), ipady=4)
-estadoCalculo = Label(panel_controles, text="MITJANA // ES CALCULA A TERRA", bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 8))
-estadoCalculo.pack(anchor="w")
+calculoTerraButton, calculoSatelitButton = crear_pareja_botones(
+    panel_controles, "Qui calcula la mitjana?", "Terra", TerraCalcul, "Satèl·lit", SatelitCalcul
+)
 
 Frame(panel_controles, bg=BORDER_DIM, height=1).pack(fill=X, pady=4)
 
 limiteTemperatura, estadoLimite = crear_campo_envio(
-    panel_controles, "LÍMIT DE TEMPERATURA [°C]:", LIMIT_DEFECTE_C, EnviarLimite,
-    f"ACTUAL // {LIMIT_DEFECTE_C:.1f} °C"
+    panel_controles, "Avisa'm si la mitjana passa de (°C)", LIMIT_DEFECTE_C, EnviarLimite,
+    f"Ara: {LIMIT_DEFECTE_C:.1f} °C"
 )
 frecuenciaDatos, estadoFrecuencia = crear_campo_envio(
-    panel_controles, "ENVIAR TEMP/HUMITAT CADA [S]:", FREQ_DEFECTE_S, EnviarFrecuencia,
-    f"ACTUAL // {FREQ_DEFECTE_S:.1f} S   MÍNIM // {FREQ_MIN_S:.1f} S"
+    panel_controles, "Temperatura i humitat cada (s)", FREQ_DEFECTE_S, EnviarFrecuencia,
+    f"Ara: cada {FREQ_DEFECTE_S:.1f} s (mínim {FREQ_MIN_S:.1f})"
 )
 frecuenciaOrbita, estadoFreqOrbita = crear_campo_envio(
-    panel_controles, "ENVIAR POSICIÓ ORBITAL CADA [S]:", FREQ_ORBITA_DEFECTE_S, EnviarFrecuenciaOrbita,
-    f"ACTUAL // {FREQ_ORBITA_DEFECTE_S:.1f} S   MÍNIM // {FREQ_ORBITA_MIN_S:.1f} S"
+    panel_controles, "Posició orbital cada (s)", FREQ_ORBITA_DEFECTE_S, EnviarFrecuenciaOrbita,
+    f"Ara: cada {FREQ_ORBITA_DEFECTE_S:.1f} s (mínim {FREQ_ORBITA_MIN_S:.1f})"
 )
 
 Frame(panel_controles, bg=BORDER_DIM, height=1).pack(fill=X, pady=5)
 
-crear_boton_hud(panel_controles, "RADAR: ESCOMBRATGE AUTO", ActivarRastreo, accent="cyan", font_size=9).pack(fill=X, pady=(2, 5), ipady=4)
-crear_boton_hud(panel_controles, "RADAR: CONTROL JOYSTICK", ActivarJoystick, accent="red", font_size=9).pack(fill=X, pady=(0, 4), ipady=4)
+radarAutoButton, radarJoystickButton = crear_pareja_botones(
+    panel_controles, "Qui mou el radar?", "Automàtic", ActivarRastreo, "Joystick", ActivarJoystick
+)
+estadoRadar = Label(panel_controles, text="El radar es mou sol d'un costat a l'altre", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9))
+estadoRadar.pack(anchor="w")
 
-estadoRadar = Label(panel_controles, text="ESTAT // ESCOMBRATGE CONTINU", bg=BG_PANEL, fg=HUD_CYAN, font=(FONT_HUD, 8))
-estadoRadar.pack(anchor="w", pady=(3, 6))
-
-
-orbitaButton = crear_boton_hud(panel_controles, "◈  VEURE ÒRBITA SATÈL·LIT", abrir_ventana_orbita, accent="red", font_size=9)
-orbitaButton.pack(fill=X, side=BOTTOM, pady=(6, 0), ipady=6)
+orbitaButton = crear_boton_hud(panel_controles, "Veure l'òrbita en 3D", abrir_ventana_orbita, accent="yellow", font_size=12)
+orbitaButton.pack(fill=X, side=BOTTOM, pady=(4, 0), ipady=2)
 
 
 # --- 3. PANELL DRET: ESCÀNER D'ULTRASONS (AUTOAJUSTABLE SENSE TALLS) ---
-outer_radar, panel_radar = crear_modulo_hud(window, "MOD-03", "RADAR ULTRASONS // ABÀST 50 CM", linea_roja=True)
+outer_radar, panel_radar = crear_modulo_hud(window, "Radar d'objectes (fins a 50 cm)", HUD_YELLOW)
 outer_radar.grid(row=2, column=3, padx=(5, 10), pady=5, sticky="nsew")
 
 # Lectura en directe de l'última trama de radar: serveix per saber si arriben dades
 radarInfo = Label(
-    panel_radar, text="ANGLE: ---°    DIST: -- cm    (SENSE DADES)",
-    bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9, "bold")
+    panel_radar, text="Esperant dades del radar...",
+    bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 13, "bold")
 )
 radarInfo.pack(side=BOTTOM, fill=X, pady=(4, 0))
 
@@ -929,12 +1322,8 @@ def color_blip(edad):
     Paràmetres: edad = segons des que es va detectar
     Retorna: (color en hexadecimal, intensitat entre 0 i 1)
     """
-    # Barregem el vermell HUD amb el fons del radar: com més vell és el punt, més s'esvaeix
     f = max(0.0, 1.0 - edad / VIDA_PUNT_RADAR)    # 1 = punt nou, 0 = a punt de desaparèixer
-    r = int(11 + (255 - 11) * f)
-    g = int(16 + (59 - 16) * f)
-    b = int(27 + (78 - 27) * f)
-    return f"#{r:02x}{g:02x}{b:02x}", f
+    return mezclar(BG_RADAR, HUD_YELLOW, f), f
 
 
 def redibujar_blips():
@@ -959,7 +1348,7 @@ def redibujar_blips():
         rad_p = math.radians(ang_p)
         x_obj = cx + r_p * math.cos(rad_p)
         y_obj = cy - r_p * math.sin(rad_p)
-        radi = 4 + 3 * f     # Els punts nous són més grans
+        radi = 5 + 4 * f     # Els punts nous són més grans
         canvas_radar.create_oval(
             x_obj - radi, y_obj - radi, x_obj + radi, y_obj + radi,
             fill=color, outline=FG_PRIMARY if f > 0.6 else color, width=1, tags="blip"
@@ -1010,7 +1399,7 @@ def dibujar_radar_completo(event=None):
     # Arcs concèntrics de distància (10, 20, 30, 40, 50 cm)
     for distancia in range(10, 51, 10):
         radio = distancia * radio_max / distancia_max
-        color_arco = "#4C1D24" if distancia == 50 else "#1E293B"
+        color_arco = HUD_CYAN if distancia == 50 else BORDER_GLOW
         canvas_radar.create_arc(
             cx - radio, cy - radio,
             cx + radio, cy + radio,
@@ -1031,7 +1420,7 @@ def dibujar_radar_completo(event=None):
         rad = math.radians(angulo)
         x = cx + radio_max * math.cos(rad)
         y = cy - radio_max * math.sin(rad)
-        canvas_radar.create_line(cx, cy, x, y, fill="#172033", dash=(2, 4))
+        canvas_radar.create_line(cx, cy, x, y, fill=BORDER_GLOW, dash=(2, 4))
 
         xt = cx + (radio_max + 22) * math.cos(rad)
         yt = cy - (radio_max + 16) * math.sin(rad)
@@ -1042,19 +1431,14 @@ def dibujar_radar_completo(event=None):
             fill=HUD_CYAN
         )
 
-    # Marques de mira HUD a la cantonada superior esquerra
-    canvas_radar.create_line(12, 12, 30, 12, fill=HUD_RED, width=2)
-    canvas_radar.create_line(12, 12, 12, 30, fill=HUD_RED, width=2)
-    canvas_radar.create_text(38, 19, text="ESCÀNER ACTIU [CM]", anchor="w", font=(FONT_HUD, 8), fill=FG_MUTED)
-
     # Línia del servo en l'últim angle conegut
     rad_s = math.radians(ultimo_angulo_radar)
     x_servo = cx + radio_max * math.cos(rad_s)
     y_servo = cy - radio_max * math.sin(rad_s)
-    linea_servo = canvas_radar.create_line(cx, cy, x_servo, y_servo, fill=HUD_CYAN, width=2.5)
+    linea_servo = canvas_radar.create_line(cx, cy, x_servo, y_servo, fill=HUD_GREEN, width=3)
 
     # Emissor central
-    canvas_radar.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill=HUD_RED, outline="")
+    canvas_radar.create_oval(cx - 5, cy - 5, cx + 5, cy + 5, fill=HUD_GREEN, outline="")
 
     # Redibuixar punts actius amb la nova escala
     redibujar_blips()
@@ -1085,13 +1469,13 @@ def actualizar_radar(angulo, distancia):
 
     # Lectura en directe sota el radar
     if estado_sensores & SENSOR_US:
-        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    SENSOR D'ULTRASONS AVARIAT", fg=HUD_RED)
+        radarInfo.config(text="El sensor del radar no respon", fg=HUD_RED)
     elif distancia <= 0:
-        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: -- cm    (SENSE ECO)", fg=FG_MUTED)
+        radarInfo.config(text=f"{angulo:.0f}°  ·  Camí lliure", fg=FG_MUTED)
     elif distancia > distancia_max:
-        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: {distancia:4.1f} cm    (FORA D'ABAST)", fg=FG_MUTED)
+        radarInfo.config(text=f"{angulo:.0f}°  ·  Massa lluny ({distancia:.1f} cm)", fg=FG_MUTED)
     else:
-        radarInfo.config(text=f"ANGLE: {angulo:03.0f}°    DIST: {distancia:4.1f} cm    (OBJECTE)", fg=HUD_RED)
+        radarInfo.config(text=f"{angulo:.0f}°  ·  Objecte a {distancia:.1f} cm", fg=HUD_YELLOW)
 
     # Només es dibuixa un punt si l'objecte és dins l'abast (entre 0 i 50 cm)
     if 0 < distancia <= distancia_max:
@@ -1103,24 +1487,24 @@ def actualizar_radar(angulo, distancia):
 
 
 # --- 4. PANELL INFERIOR: REGISTRE D'ESDEVENIMENTS ---
-outer_eventos, panel_eventos = crear_modulo_hud(window, "MOD-04", "REGISTRE D'ESDEVENIMENTS I BITÀCOLA DE MISSIÓ", linea_roja=False)
+outer_eventos, panel_eventos = crear_modulo_hud(window, "Diari de la missió", HUD_GREEN)
 outer_eventos.grid(row=3, column=0, columnspan=4, padx=10, pady=(5, 10), sticky="nsew")
 
 frame_top_ev = Frame(panel_eventos, bg=BG_PANEL)
 frame_top_ev.pack(fill=X, pady=(0, 6))
 
-Label(frame_top_ev, text="OBSERVACIÓ:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9, "bold")).pack(side=LEFT)
+Label(frame_top_ev, text="Escriu una nota:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9, "bold")).pack(side=LEFT)
 entry_obs = Entry(
     frame_top_ev, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=HUD_CYAN,
     relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM, font=(FONT_HUD, 9)
 )
 entry_obs.pack(side=LEFT, fill=X, expand=True, padx=8, ipady=3)
 entry_obs.bind("<Return>", lambda e: guardar_observacion())
-crear_boton_hud(frame_top_ev, "+ DESAR", guardar_observacion, accent="cyan", font_size=8).pack(side=LEFT, padx=(0, 15), ipady=2)
+crear_boton_hud(frame_top_ev, "Desar", guardar_observacion, font_size=9).pack(side=LEFT, padx=(0, 15), ipady=2)
 
-Label(frame_top_ev, text="FILTRE:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=LEFT)
-filtro_tipo = StringVar(value="Tots")
-menu_tipo = OptionMenu(frame_top_ev, filtro_tipo, "Tots", "Comando", "Alarma", "Observacio", command=actualizar_vista_eventos)
+Label(frame_top_ev, text="Mostra:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=LEFT)
+filtro_tipo = StringVar(value="Tot")
+menu_tipo = OptionMenu(frame_top_ev, filtro_tipo, *TIPOS_EVENTO, command=actualizar_vista_eventos)
 menu_tipo.config(
     bg=BG_INPUT, fg=FG_PRIMARY, activebackground=HUD_CYAN_DARK, activeforeground=HUD_CYAN,
     relief="flat", highlightthickness=1, highlightbackground=BORDER_DIM, font=(FONT_HUD, 8)
@@ -1128,7 +1512,7 @@ menu_tipo.config(
 menu_tipo["menu"].config(bg=BG_INPUT, fg=FG_PRIMARY, font=(FONT_HUD, 8))
 menu_tipo.pack(side=LEFT, padx=5)
 
-Label(frame_top_ev, text="DATA / HORA:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=LEFT, padx=(10, 4))
+Label(frame_top_ev, text="Data o hora:", bg=BG_PANEL, fg=FG_MUTED, font=(FONT_HUD, 9)).pack(side=LEFT, padx=(10, 4))
 filtro_fecha = StringVar()
 filtro_fecha.trace_add("write", actualizar_vista_eventos)
 Entry(
@@ -1150,6 +1534,7 @@ txt_eventos = Text(
 txt_eventos.pack(side=LEFT, fill=BOTH, expand=True)
 scroll_ev.config(command=txt_eventos.yview)
 
+txt_eventos.config(tabs=(150, 220))     # Columnes: data, tipus i descripció
 txt_eventos.tag_config("fecha", foreground=FG_MUTED)
 txt_eventos.tag_config("Alarma", foreground=HUD_RED, font=(FONT_HUD, 9, "bold"))
 txt_eventos.tag_config("Comando", foreground=HUD_CYAN, font=(FONT_HUD, 9, "bold"))
@@ -1169,10 +1554,10 @@ def actualizar_estado_enlace():
     global enlace_perdido
 
     if ser is None:
-        lbl_conexion.config(text="[ ENLLAÇ: SENSE PORT SÈRIE ]", fg=HUD_RED)
+        lbl_conexion.config(text="● Arduino no connectat", fg=HUD_RED)
         return
     if not telemetria_iniciada:
-        lbl_conexion.config(text="[ ENLLAÇ: EN ESPERA ]", fg=FG_MUTED)
+        lbl_conexion.config(text="● Satèl·lit: en espera", fg=FG_MUTED)
         return
 
     limite = LIMIT_ENLLAC_PAUSA_S if en_pausa else LIMIT_ENLLAC_ACTIU_S
@@ -1181,40 +1566,20 @@ def actualizar_estado_enlace():
     edad = ahora - max(ultimo_paquete or 0, t_inicio_enlace)
 
     if edad > limite:
-        lbl_conexion.config(text="[ ENLLAÇ: PERDUT ]", fg=HUD_RED)
+        lbl_conexion.config(text="● Satèl·lit: sense senyal", fg=HUD_RED)
         if not enlace_perdido:
             enlace_perdido = True
-            registrar_evento("Alarma", f"ENLLAÇ PERDUT // {edad:.0f} s sense rebre res del satèl·lit")
+            registrar_evento("Alarma", f"Enllaç perdut: {edad:.0f} s sense rebre res del satèl·lit")
     elif ultimo_paquete is None:
-        lbl_conexion.config(text="[ ENLLAÇ: CERCANT SENYAL... ]", fg=FG_MUTED)
+        lbl_conexion.config(text="● Buscant el satèl·lit...", fg=FG_MUTED)
     else:
-        estat = "PAUSAT" if en_pausa else "ACTIU"
-        lbl_conexion.config(text=f"[ ENLLAÇ: {estat} · fa {edad:.1f} s ]", fg=HUD_RED if en_pausa else HUD_CYAN)
+        if en_pausa:
+            lbl_conexion.config(text="● Satèl·lit: en pausa", fg=HUD_YELLOW)
+        else:
+            lbl_conexion.config(text="● Satèl·lit: connectat", fg=HUD_GREEN)
         if enlace_perdido:
             enlace_perdido = False
-            registrar_evento("Alarma", "ENLLAÇ RECUPERAT // torna a arribar informació")
-
-
-def actualizar_alarmas():
-    """Mostra a la capçalera el més important: alarma de temperatura, sensors avariats o tot bé.
-
-    Paràmetres: cap (fa servir ultima_alarma_temp i estado_sensores)
-    Retorna: res
-    """
-    if time.time() - ultima_alarma_temp < DURADA_ALARMA_S:
-        lbl_alarmas.config(text="[ ALARMA: TEMPERATURA MASSA ALTA ]", fg=BG_MAIN, bg=HUD_RED)
-        return
-    averiados = []
-    if estado_sensores & SENSOR_DHT:
-        averiados.append("TEMP/HUMITAT")
-    if estado_sensores & SENSOR_US:
-        averiados.append("ULTRASONS")
-    if averiados:
-        lbl_alarmas.config(text=f"[ SENSOR AVARIAT: {' + '.join(averiados)} ]", fg=HUD_RED, bg=BG_PANEL)
-    elif ultimo_paquete is None:
-        lbl_alarmas.config(text="[ SENSORS: EN ESPERA ]", fg=FG_MUTED, bg=BG_PANEL)
-    else:
-        lbl_alarmas.config(text="[ SENSORS: OK ]", fg=HUD_CYAN, bg=BG_PANEL)
+            registrar_evento("Alarma", "Enllaç recuperat: torna a arribar informació")
 
 
 # --- BUCLE D'ACTUALITZACIÓ ---
@@ -1232,7 +1597,7 @@ def actualizar_grafica():
     Paràmetres: cap
     Retorna: res
     """
-    global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_orbita
+    global errores_descartados, refrescar_eventos, ultimo_refresco_enlace, ultima_orbita, ultima_alarma_temp
     actualizado_dht = False
     actualizado_orbita = False
 
@@ -1246,12 +1611,17 @@ def actualizar_grafica():
             eje_x.append(x_nou)
             temperaturas.append(dato[1])
             humedades.append(dato[2])
+            valorTemperatura.config(text=f"{dato[1]:.1f} °C")
+            valorHumedad.config(text=f"{dato[2]:.0f} %")
             actualizado_dht = True
 
         elif dato[0] == "media":
             # La mitjana es dibuixa al mateix instant que l'última mostra
             eje_x_media.append(eje_x[-1] if eje_x else 0.0)
             medias.append(dato[1])
+            valorMedia.config(text=f"{dato[1]:.1f} °C")
+            if dato[1] <= limit_actual_c:
+                ultima_alarma_temp = 0.0       # Ha tornat a baixar del límit: s'acaba l'alarma
             actualizado_dht = True
 
         elif dato[0] == "radar":
@@ -1271,7 +1641,7 @@ def actualizar_grafica():
 
         elif dato[0] == "error":
             errores_descartados += 1
-            erroresLabel.config(text=f"PAQUETS DESCARTATS: {errores_descartados:03d}", fg=HUD_RED)
+            erroresLabel.config(text=f"Missatges amb errors: {errores_descartados}", fg=HUD_RED)
 
     if actualizado_dht:
         if eje_x:
@@ -1303,6 +1673,9 @@ def actualizar_grafica():
         ultimo_refresco_enlace = time.time()
         actualizar_estado_enlace()
         actualizar_alarmas()
+
+    pantalla_alarma.animar()
+    animar_satelite()
 
     window.after(50, actualizar_grafica)
 

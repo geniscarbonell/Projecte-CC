@@ -76,9 +76,9 @@ El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6
 **-Heartbeat:** Enviament d'un senyal cada 15 segons per comprovar que la comunicació continua activa, fins i tot en pausa<br>
 **-Checksum:** Verificació de la veracitat de les dades rebudes<br>
 **-Detecció d'errors:** Identificació i recompte de dades incorrectes. També es poden simular errors des de la interfície<br>
-**-Sensors avariats:** Si el sensor de temperatura o el d'ultrasons deixa de respondre, el satèl·lit avisa la terra, que ho mostra a la capçalera i ho registra<br>
-**-Enllaç perdut:** Avís a la interfície i amb un LED si deixen d'arribar dades<br>
-**-Sistema d'alarma:** Notificació dels errors, i avís visual i sonor si tres mitjanes seguides de temperatura superen el límit
+**-Sensors avariats:** Si el sensor de temperatura o el d'ultrasons deixa de respondre, el satèl·lit avisa la terra, que obre la pantalla d'alarma i ho registra<br>
+**-Enllaç perdut:** Pantalla d'alarma i avís amb un LED si deixen d'arribar dades<br>
+**-Sistema d'alarma:** Notificació dels errors, i pantalla d'alarma animada amb sirena si tres mitjanes seguides de temperatura superen el límit
 ### 5. Control de les dades🕹️
 **Gràcies a la interfície gràfica podem controlar i modificar les dades que rebem del satèl·lit**
 - Iniciar, parar i reprendre la recepció de dades
