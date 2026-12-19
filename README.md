@@ -87,7 +87,22 @@ El satèl·lit calcula la seva posició en una òrbita a 400 km d'altitud i 51,6
 - Triar el mode del radar: escombratge automàtic o joystick
 - Obrir la vista 3D de l'òrbita
 
-### 6. Registre d'esdeveniments📝
+### 6. Control per veu🎙️
+Prement el botó del micròfon es poden donar ordres en català. El programa busca paraules clau i, si cal, un número:
+
+| Què es diu (exemples) | Què fa |
+| :--- | :--- |
+| «temperatura trenta» · «límit de vint-i-cinc coma cinc graus» | Canvia el límit de temperatura |
+| «temperatura cada tres segons» | Canvia cada quant s'envien la temperatura i la humitat |
+| «òrbita cada quatre segons» | Canvia cada quant s'envia la posició orbital |
+| «mostra l'òrbita» | Obre la vista 3D |
+| «comença» · «pausa» · «continua» | Controla la recepció de dades |
+| «radar automàtic» · «joystick» | Tria el mode del radar |
+| «mitjana a terra» · «mitjana al satèl·lit» | Tria on es calcula la mitjana |
+
+El reconeixement es fa a l'ordinador amb [Vosk](https://alphacephei.com/vosk/), sense enviar la veu a internet. El primer cop cal connexió per baixar el model de veu (uns 40 MB).
+
+### 7. Registre d'esdeveniments📝
 Les comandes, les alarmes i les observacions de l'usuari es guarden amb data i hora al fitxer `registro_eventos.txt`. Des de la interfície es poden filtrar per tipus i per data.
 
 ## 📶 6. Protocol de comunicació
@@ -120,6 +135,7 @@ La descripció completa del protocol, byte a byte i amb totes les ordres, és al
 | `satelit/satelit.ino` | Codi de l'Arduino del satèl·lit |
 | `estacio_terra/estacio_terra.ino` | Codi de l'Arduino de l'estació de terra |
 | `estacio_Terra.py` | Interfície gràfica |
+| `control_veu.py` | Control per veu: escolta el micròfon i ho converteix en ordres |
 | `tierra.jpg` | Imatge de la Terra per a la vista 3D ([Blue Marble](https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.png), NASA Goddard Space Flight Center, imatge de Reto Stöckli, domini públic) |
 | `Tests unitaris/` | Proves de cada component per separat |
 
@@ -133,7 +149,7 @@ El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-l
 #### - 🤖 Arduino IDE
 #### - 🐍Python 3.x amb les llibreries
 ```
-  pip install pyserial matplotlib numpy pillow
+  pip install pyserial matplotlib numpy pillow vosk sounddevice
 ```
 #### - 📚 Llibreries d'Arduino (des del gestor de llibreries de l'IDE)
 - DHT kxn

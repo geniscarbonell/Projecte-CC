@@ -21,6 +21,8 @@ from PIL import Image, ImageTk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
+from control_veu import Escucha        # Control per veu (fitxer control_veu.py)
+
 
 # --- COLORS DE LA INTERFÍCIE (negre, vermell i blau) ---
 BG_MAIN = "#07090E"        # Fons general
@@ -505,6 +507,7 @@ def cerrar_programa():
     Paràmetres: cap
     Retorna: res
     """
+    escucha.cancelar()
     if ser is not None and ser.is_open:
         ser.close()
     window.destroy()
@@ -1637,8 +1640,15 @@ def actualizar_radar(angulo, distancia):
 
 
 # --- 4. PANELL INFERIOR: REGISTRE D'ESDEVENIMENTS ---
-outer_eventos, panel_eventos = crear_modulo_hud(window, "Diari de la missió")
-outer_eventos.grid(row=3, column=0, columnspan=4, padx=10, pady=(5, 10), sticky="nsew")
+fila_inferior = Frame(window, bg=BG_MAIN)
+fila_inferior.grid(row=3, column=0, columnspan=4, padx=10, pady=(5, 10), sticky="nsew")
+
+# El control per veu va a la dreta; el diari ocupa la resta
+outer_voz, panel_voz = crear_modulo_hud(fila_inferior, "Control per veu", HUD_RED)
+outer_voz.pack(side=RIGHT, fill=Y, padx=(10, 0))
+
+outer_eventos, panel_eventos = crear_modulo_hud(fila_inferior, "Diari de la missió")
+outer_eventos.pack(side=LEFT, fill=BOTH, expand=True)
 
 frame_top_ev = Frame(panel_eventos, bg=BG_PANEL)
 frame_top_ev.pack(fill=X, pady=(0, 6))
@@ -1693,6 +1703,122 @@ txt_eventos.tag_config("Observacio", foreground=FG_PRIMARY, font=(FONT_HUD, 9, "
 txt_eventos.tag_config("desc", foreground="#CBD5E1")
 
 actualizar_vista_eventos()
+
+
+# --- 5. CONTROL PER VEU ---
+AYUDA_VOZ = "Prem el micròfon i digues, per exemple:\n«temperatura trenta»\n«òrbita cada quatre segons»\n«pausa»  ·  «continua»  ·  «joystick»"
+MICRO_PX = 92              # Mida del botó del micròfon
+
+escucha = Escucha(lambda estado, dato: datos_grafica.put(("voz", estado, dato)))
+t_ayuda_voz = 0.0          # Quan s'ha de tornar a ensenyar l'ajuda (0 = ja s'ensenya)
+
+canvas_micro = Canvas(panel_voz, width=MICRO_PX, height=MICRO_PX, bg=BG_PANEL, highlightthickness=0, cursor="hand2")
+canvas_micro.pack(side=LEFT, padx=(0, 10))
+lbl_voz = Label(panel_voz, text=AYUDA_VOZ, bg=BG_PANEL, fg=FG_PRIMARY, font=(FONT_HUD, 10), justify=LEFT, anchor="w",
+                width=35, wraplength=250)
+lbl_voz.pack(side=LEFT, fill=BOTH, expand=True)
+
+
+def AlternarVoz(event=None):
+    """Botó del micròfon: comença a escoltar o, si ja escoltava, ho cancel·la.
+
+    Paràmetres: event = clic del ratolí (no es fa servir)
+    Retorna: res
+    """
+    if escucha.activa():
+        escucha.cancelar()
+    else:
+        if winsound is not None:
+            winsound.PlaySound(None, winsound.SND_PURGE)       # La sirena no deixaria sentir la veu
+        escucha.empezar()
+
+
+canvas_micro.bind("<Button-1>", AlternarVoz)
+
+
+def ejecutar_orden_voz(orden, valor):
+    """Fa el que s'ha demanat per veu, amb les mateixes funcions que els botons.
+
+    Paràmetres: orden i valor = resultat d'interpretar() (vegeu control_veu.py)
+    Retorna: (text amb el resultat, True si s'ha pogut fer)
+    """
+    campos = {
+        "limite": (limiteTemperatura, EnviarLimite, estadoLimite, "Límit de temperatura"),
+        "frecuencia": (frecuenciaDatos, EnviarFrecuencia, estadoFrecuencia, "Temperatura i humitat"),
+        "frecuencia_orbita": (frecuenciaOrbita, EnviarFrecuenciaOrbita, estadoFreqOrbita, "Posició orbital"),
+    }
+    if orden in campos:
+        variable, enviar, etiqueta, nombre = campos[orden]
+        variable.set(f"{valor:g}")
+        enviar()
+        correcto = variable.get() == ""            # Les funcions d'enviar buiden la capsa si el valor és correcte
+        variable.set("")
+        return f"{nombre}\n{etiqueta.cget('text')}", correcto
+
+    acciones = {
+        "ver_orbita": (abrir_ventana_orbita, "Obrint l'òrbita en 3D"),
+        "parar": (Parar, "Satèl·lit en pausa"),
+        "continuar": (Reanudar, "El satèl·lit continua enviant dades"),
+        "empezar": (Iniciar, "Comencem a rebre dades"),
+        "radar_auto": (ActivarRastreo, "Radar automàtic"),
+        "radar_joystick": (ActivarJoystick, "Radar amb joystick"),
+        "media_tierra": (TerraCalcul, "La mitjana es calcula a Terra"),
+        "media_satelite": (SatelitCalcul, "La mitjana es calcula al satèl·lit"),
+    }
+    accion, mensaje = acciones[orden]
+    accion()
+    return mensaje, True
+
+
+def actualizar_voz(estado, dato):
+    """Ensenya el que passa amb el control per veu i executa l'ordre quan s'ha entès.
+
+    Paràmetres: estado i dato = avís de la classe Escucha (vegeu control_veu.py)
+    Retorna: res
+    """
+    global t_ayuda_voz
+    t_ayuda_voz = time.time() + 7
+    if estado == "preparando":
+        lbl_voz.config(text="Preparant el micròfon...\n(el primer cop es baixa el model de veu i triga una mica)", fg=FG_MUTED)
+    elif estado == "escuchando":
+        lbl_voz.config(text=f"T'escolto...\n«{dato}»" if dato else "T'escolto...\nDigues una ordre", fg=HUD_CYAN)
+    elif estado == "orden":
+        texto, (orden, valor) = dato
+        registrar_evento("Comando", f"Ordre per veu: «{texto}»")
+        resultado, correcto = ejecutar_orden_voz(orden, valor)
+        lbl_voz.config(text=f"«{texto}»\n{resultado}", fg=HUD_CYAN if correcto else HUD_RED)
+    elif estado == "nada":
+        detalle = f"He sentit: «{dato}»" if dato else "No he sentit cap ordre."
+        lbl_voz.config(text=f"No t'he entès.\n{detalle}\nTorna-ho a provar.", fg=HUD_RED)
+    elif estado == "error":
+        lbl_voz.config(text=dato, fg=HUD_RED)
+    else:
+        t_ayuda_voz = 1.0          # Cancel·lat: l'ajuda torna de seguida
+
+
+def animar_micro():
+    """Dibuixa el botó del micròfon. Mentre escolta, l'anella creix amb el volum de la veu.
+
+    Paràmetres: cap
+    Retorna: res
+    """
+    global t_ayuda_voz
+    if t_ayuda_voz and time.time() > t_ayuda_voz and not escucha.activa():
+        t_ayuda_voz = 0.0
+        lbl_voz.config(text=AYUDA_VOZ, fg=FG_PRIMARY)
+
+    activo = escucha.activa()
+    c, m = canvas_micro, MICRO_PX / 2
+    color = HUD_CYAN if activo else FG_PRIMARY
+    c.delete("all")
+    if activo:
+        radio = 35 + 10 * escucha.nivel
+        c.create_oval(m - radio, m - radio, m + radio, m + radio, fill=HUD_CYAN_DARK, outline="")
+    c.create_oval(m - 34, m - 34, m + 34, m + 34, fill=BG_INPUT, outline=HUD_CYAN if activo else HUD_RED, width=3)
+    c.create_line(m, m - 14, m, m - 1, fill=color, width=14, capstyle=ROUND)                      # Càpsula
+    c.create_arc(m - 13, m - 14, m + 13, m + 12, start=180, extent=180, style=ARC, outline=color, width=3)
+    c.create_line(m, m + 12, m, m + 20, fill=color, width=3)                                       # Peu
+    c.create_line(m - 8, m + 20, m + 8, m + 20, fill=color, width=3, capstyle=ROUND)
 
 
 # --- ESTAT DE L'ENLLAÇ (es calcula amb l'hora de l'últim paquet rebut) ---
@@ -1790,6 +1916,9 @@ def actualizar_grafica():
             orbita_z.append(dato[3])
             actualizado_orbita = True
 
+        elif dato[0] == "voz":
+            actualizar_voz(dato[1], dato[2])
+
         elif dato[0] == "error":
             errores_descartados += 1
             erroresLabel.config(text=f"Missatges amb errors: {errores_descartados}", fg=HUD_RED)
@@ -1827,6 +1956,7 @@ def actualizar_grafica():
 
     pantalla_alarma.animar()
     animar_satelite()
+    animar_micro()
 
     window.after(50, actualizar_grafica)
 
