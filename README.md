@@ -129,7 +129,7 @@ El botó **Informe PDF** crea un resum de la sessió en una pàgina: estadístiq
 
 ## 📶 6. Protocol de comunicació
 
-El satèl·lit i la terra es comuniquen amb trames binàries, que ocupen molt menys que el text. Totes comencen amb el byte `0xAA` i acaben amb un checksum (la suma dels bytes del mig).
+El satèl·lit i la terra es comuniquen amb trames binàries, que ocupen molt menys que el text.
 
 | Tipus | Contingut | Bytes |
 | :---: | :--- | :---: |
