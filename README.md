@@ -28,13 +28,13 @@
 | Component | Funció | Imatge |
 | :--- | :--- | :---: |
 | 2 plaques Arduino | Una controla el satèl·lit i l'altra, l'estació de terra |<img width="200" height="144" alt="2075382-501" src="https://github.com/user-attachments/assets/618b66cf-6899-406b-8cba-d98dabb01868" />|
-| 2 mòduls LoRa SX1276 (433 MHz) amb antena | Enllaç de ràdio entre el satèl·lit i la terra | |
+| 2 mòduls LoRa SX1276 (433 MHz) amb antena | Enllaç de ràdio entre el satèl·lit i la terra |<img width="250" height="185" alt="10062" src="https://github.com/user-attachments/assets/849f380c-7fae-4b8f-8a56-ea63c2211869" />|
 | Sensor DHT11 | Mesura de temperatura i humitat |<img width="250" height="144" alt="image-7-696x392" src="https://github.com/user-attachments/assets/29a9582b-3258-46fa-8110-05eb7fc46e47" />|
 | Sensor ultrasònic | Mesura de distància |<img width="293" height="144" alt="Sensor ultrasónico HC-SR04 azul" src="https://github.com/user-attachments/assets/c123a711-63c6-4fa0-bcd5-6e2f57f6579a" />|
 | Servomotor | Orientació del sensor ultrasònic |<img width="293" height="200" alt="img-0085" src="https://github.com/user-attachments/assets/1ddbc09b-3b31-4d95-8a50-38711a020de8" />|
 | LEDs | Senyalització de l'estat del sistema|<img width="293" height="144" alt="0010947_diodo-led-en-5-colores-5-y-3mm-100uds_600" src="https://github.com/user-attachments/assets/1e3dab5a-3ca7-4a86-b347-fd9359e3a29d" />|
 | Buzzer | Senyalització acústica d'alarma |<img width="150" height="120" alt="618UbjGY7UL" src="https://github.com/user-attachments/assets/cf838c99-16e6-42a3-8b10-a962c568987b" />|
-| Joystick | Control manual de l'angle del radar | |
+| Joystick | Control manual de l'angle del radar | <img width="250" height="250" alt="modulo_joystick_compatible_con_arduino" src="https://github.com/user-attachments/assets/78ac593f-1a5b-452a-9380-abae929edaad" />|
 
 ### Connexions
 
