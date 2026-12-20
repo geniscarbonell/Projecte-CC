@@ -14,6 +14,14 @@
 #### També inclou sistemes per detectar errors de comunicació, un registre d'esdeveniments i un simulador orbital: el satèl·lit calcula la seva posició i l'estació de terra la mostra en una vista 3D.
 <br>
 
+Videos explicatius de cada versió:<br>
+
+[V1](https://drive.google.com/file/d/1mpNESqypEljED7twuoe2ZcxBVlP1gg7g/view?usp=sharing)<br>
+[V2](https://drive.google.com/file/d/1YVK6f3NRIM-fzeQEjJVQF9k6bBLmN8r8/view?usp=sharing)<br>
+[V3](https://drive.google.com/file/d/1wd3rKkS2o32PjCbaubxpiFoKldzLqmoj/view?usp=sharing)<br>
+[V4](https://drive.google.com/file/d/1IxPArAs64kB_Wm2NW2kBqALpkxVLKvAg/view?usp=sharing)<br>
+
+
 ## 🏗️ Arquitectura del sistema
 
 | Component | Funció | Imatge |
