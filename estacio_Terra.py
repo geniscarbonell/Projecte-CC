@@ -19,14 +19,36 @@ import serial
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from calculos_orbita import (
-    ACELERACION, Orbita, a_bordo_de_la_tierra, direccion_sol, elevacion, en_sombra, latitud_longitud, periodo,
-    proximo_paso, tiempo_simulado, velocidad
-)
 from control_veu import Escucha        # Control per veu
-from estilo import *                   # Colors i dibuixos compartits
 from informe import crear_informe
-from vista_orbita import CARPETA, GloboTierra, MapaTierra, cargar_texturas
+from orbita import (
+    ACELERACION, CARPETA, GloboTierra, MapaTierra, Orbita, a_bordo_de_la_tierra, cargar_texturas, dibujar_satelite,
+    direccion_sol, elevacion, en_sombra, latitud_longitud, mezclar, periodo, proximo_paso, tiempo_simulado, velocidad
+)
+
+
+# --- COLORS DE LA INTERFÍCIE (negre, vermell i blau) ---
+BG_MAIN = "#07090E"        # Fons general
+BG_PANEL = "#0D111A"       # Fons dels panells
+BG_HEADER = "#121826"      # Barra del títol de cada panell
+BG_INPUT = "#151C2B"       # Botons i camps de text
+BG_RADAR = "#0B101B"       # Fons del semicercle del radar
+BORDER_DIM = "#1E293B"     # Línies separadores
+BORDER_GLOW = "#334155"    # Vora dels botons
+
+FG_PRIMARY = "#F1F5F9"     # Text principal
+FG_MUTED = "#64748B"       # Text secundari
+
+HUD_RED = "#FF3B4E"        # Color principal, i problemes
+HUD_RED_DARK = "#3B1219"   # Botó vermell amb el ratolí a sobre
+HUD_CYAN = "#38BDF8"       # Segon color, i tot va bé
+HUD_CYAN_DARK = "#0C2D42"  # Botó seleccionat o amb el ratolí a sobre
+HUD_YELLOW = "#FFC94D"     # Només a la pantalla d'alarma i al satèl·lit
+HUD_GREEN = "#4ADE9C"      # Només al missatge "Problema resolt!"
+ALARMA_OSCURO = "#4A0714"  # La pantalla d'alarma canvia entre aquests dos colors
+ALARMA_MEDIO = "#A3132B"
+
+FONT_HUD = "Segoe UI"
 
 
 # --- VALORS PER DEFECTE (han de coincidir amb els de satelit.ino i estacio_terra.ino) ---
@@ -93,7 +115,7 @@ alarmas_vistas = set()              # Problemes que l'operador ja ha vist i tanc
 sonido_activo = True                # Sirena de l'ordinador activada
 
 # --- VARIABLES DE L'ÒRBITA ---
-orbita = Orbita()                   # Posicions rebudes (vegeu calculos_orbita.py)
+orbita = Orbita()                   # Posicions rebudes (vegeu orbita.py)
 altitud_pedida = ALTITUD_DEFECTE_KM     # Altitud que s'ha demanat al satèl·lit (km)
 ventana_orbita = None
 globo = None                        # Dibuix 3D de la Terra (GloboTierra)

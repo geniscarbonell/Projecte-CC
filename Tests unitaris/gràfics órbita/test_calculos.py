@@ -1,4 +1,4 @@
-"""Prova dels càlculs de l'òrbita (calculos_orbita.py). No cal tenir les plaques connectades.
+"""Prova dels càlculs de l'òrbita (orbita.py). No cal tenir les plaques connectades.
 
 S'executa amb:  python "Tests unitaris/gràfics órbita/test_calculos.py"
 """
@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-import calculos_orbita as co
+import orbita as co
 
 RADIO = co.R_TIERRA + 400e3
 

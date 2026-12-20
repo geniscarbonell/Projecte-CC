@@ -157,10 +157,8 @@ La descripció completa del protocol, byte a byte i amb totes les ordres, és al
 | `satelit/satelit.ino` | Codi de l'Arduino del satèl·lit |
 | `estacio_terra/estacio_terra.ino` | Codi de l'Arduino de l'estació de terra |
 | `estacio_Terra.py` | Interfície gràfica (programa principal) |
-| `vista_orbita.py` | Globus 3D i mapa de seguiment |
-| `calculos_orbita.py` | Càlculs de l'òrbita: Kepler, posició del Sol, eclipsis i passos per sobre de l'estació |
+| `orbita.py` | Tot el de l'òrbita: càlculs (Kepler, posició del Sol, eclipsis, propers passos), globus 3D i mapa de seguiment |
 | `informe.py` | Informe de missió en PDF |
-| `estilo.py` | Colors i dibuixos que comparteixen les finestres |
 | `control_veu.py` | Control per veu: escolta el micròfon i ho converteix en ordres |
 | `tierra.jpg` | Imatge de la Terra per a la vista 3D ([Blue Marble](https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.png), NASA Goddard Space Flight Center, imatge de Reto Stöckli, domini públic) |
 | `tierra_noche.jpg` | La Terra de nit ([The Earth at Night](https://commons.wikimedia.org/wiki/File:The_earth_at_night.jpg), NASA Earth Observatory, domini públic) |
@@ -187,7 +185,7 @@ El satèl·lit també escriu les lectures dels sensors pel port USB. Per veure-l
 
 ## Com executar-ho
 
-> La posició de l'estació (Barcelona) es pot canviar a `calculos_orbita.py`, amb `LATITUD_ESTACION` i `LONGITUD_ESTACION`.
+> La posició de l'estació (Barcelona) es pot canviar a `orbita.py`, amb `LATITUD_ESTACION` i `LONGITUD_ESTACION`.
 
 1. Configura els dos mòduls LoRa amb els mateixos paràmetres (freqüència, velocitat...) i el port sèrie a 9600 bps
 2. Carrega `satelit/satelit.ino` a la placa del satèl·lit

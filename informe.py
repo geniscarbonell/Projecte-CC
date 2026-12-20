@@ -8,7 +8,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from PIL import Image
 
-from calculos_orbita import LATITUD_ESTACION, LONGITUD_ESTACION, a_bordo_de_la_tierra, latitud_longitud
+from orbita import LATITUD_ESTACION, LONGITUD_ESTACION, a_bordo_de_la_tierra, latitud_longitud
 
 ROJO, AZUL, GRIS, NEGRO = "#D92D40", "#0E7FBF", "#64748B", "#0F172A"
 
