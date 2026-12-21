@@ -7,9 +7,10 @@
 
 ## Vídeo final🎥
 
-<a href="(https://youtu.be/E_VaRGhWhuc)">
+<a href="https://youtu.be/E_VaRGhWhuc">
   <img src="logo.png" width="700" alt="Vídeo final">
 </a>
+
 ## Descripció<br>
 
 
