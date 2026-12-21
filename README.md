@@ -4,8 +4,12 @@
 
 **✍️ Autors:** Ariadna Lidón, Hector Bolinches i Genís Carbonell
 
-[![Vídeo Final](logo.png)](https://youtu.be/E_VaRGhWhuc)
 
+## Vídeo final🎥
+
+<a href="(https://youtu.be/E_VaRGhWhuc)">
+  <img src="logo.png" width="700" alt="Vídeo final">
+</a>
 ## Descripció<br>
 
 
