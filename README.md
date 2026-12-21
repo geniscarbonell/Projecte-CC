@@ -4,8 +4,7 @@
 
 **✍️ Autors:** Ariadna Lidón, Hector Bolinches i Genís Carbonell
 
-[![Ver demo en YouTube](https://youtu.be/E_VaRGhWhuc)](https://youtube.com)
-
+[![Ver demo en YouTube](https://youtube.com)](https://youtu.be/E_VaRGhWhuc)
 
 
 
