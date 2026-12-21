@@ -165,11 +165,11 @@ La descripció completa del protocol, byte a byte i amb totes les ordres, és al
 | `satelit/satelit.ino` | Codi de l'Arduino del satèl·lit |
 | `estacio_terra/estacio_terra.ino` | Codi de l'Arduino de l'estació de terra |
 | `estacio_Terra.py` | Interfície gràfica (programa principal) |
-| `orbita.py` | Tot el de l'òrbita: càlculs (Kepler, posició del Sol, eclipsis, propers passos), globus 3D i mapa de seguiment |
+| `orbita.py` | Tot el de l'òrbita: càlculs, globus 3D i mapa de seguiment |
 | `informe.py` | Informe de missió en PDF |
 | `control_veu.py` | Control per veu: escolta el micròfon i ho converteix en ordres |
-| `tierra.jpg` | Imatge de la Terra per a la vista 3D ([Blue Marble](https://commons.wikimedia.org/wiki/File:Blue_Marble_2002.png), NASA Goddard Space Flight Center, imatge de Reto Stöckli, domini públic) |
-| `tierra_noche.jpg` | La Terra de nit ([The Earth at Night](https://commons.wikimedia.org/wiki/File:The_earth_at_night.jpg), NASA Earth Observatory, domini públic) |
+| `tierra.jpg` | Imatge de la Terra per a la vista 3D |
+| `tierra_noche.jpg` | La Terra de nit |
 | `imatges/` | Captures de la interfície |
 | `Tests unitaris/` | Proves de cada component per separat. Els càlculs de l'òrbita es comproven sols amb `python "Tests unitaris/gràfics órbita/test_calculos.py"` |
 
